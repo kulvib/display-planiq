@@ -1,5 +1,7 @@
 # ClientFlow mandatory release compatibility and operations policy
 
+See [I670 · Distribution qualification](CLIENTFLOW_I670_DISTRIBUTION.md) for the post-promotion review, disposable lab and remaining release gates.
+
 See [I669 · Isolated compatibility and closed promotion](CLIENTFLOW_I669_CLOSED_PROMOTION.md) for the 1273 evidence, new archive protocol, separate operator decisions and restart procedure.
 
 See [I668 · Formal release review](CLIENTFLOW_I668_FORMAL_REVIEW.md) for the 1273 technical decision, approved archive replay and remaining distribution requirements.

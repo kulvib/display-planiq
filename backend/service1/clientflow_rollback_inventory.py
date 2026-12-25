@@ -152,7 +152,7 @@ def project_versions(registry, *, source, records, ubuntu_version):
         if not local_reported and server != "verified":
             continue
         preferred = ("server" if server == "verified" else "local"
-                     if local_reported and server in {"absent", "not_retained"} else None)
+                     if local_reported and rid not in retained and server == "not_retained" else None)
         # Advisory availability only: the order still rechecks every gate,
         # exact inventory, actor, locks, source trust and security policy.
         from . import clientflow_selected_rollback as selected

@@ -22,7 +22,7 @@ export function validateSelectedInventory(value,clientId,surveyId,version) {
   for(const row of value.versions){
     const target=ID.exec(row?.release_id||"");
     const preferred=row?.server_status==="verified"?"server":
-      row?.local_reported===true&&["absent","not_retained"].includes(row.server_status)?"local":null;
+      row?.local_reported===true&&row.server_status==="not_retained"?"local":null;
     if(!target||seen.has(row.release_id)||row.version!==target.slice(1,4).join(".")||
         row.release_sequence!==Number(target[4])||row.release_sequence>=src.target_release_sequence||
         !["verified","unverified","absent","not_retained"].includes(row.server_status)||
@@ -62,6 +62,7 @@ export function rollbackBlockerMessage(row) {
 }
 
 export function sourceLabel(row){
+  if(row.server_status==="absent")return row.local_reported?"Lokal · Serverkopi mangler":"Serverkopi mangler";
   if(row.server_status==="unverified")return row.local_reported?"Lokal · Server ikke verificeret":"Server ikke verificeret";
   if(row.server_status==="verified")return row.local_reported?"Server + Lokal":"Server";
   return "Lokal";

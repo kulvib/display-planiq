@@ -124,7 +124,7 @@ def summarize(report, *, runtime_commit, release):
 
 
 
-def observe_runtime():
+def observe_runtime(*, distribution=False):
     from sqlalchemy import text
     from sqlmodel import Session, select
     from service1.db import engine, IS_PRODUCTION
@@ -216,9 +216,18 @@ def observe_runtime():
                             isolated_reads["verified" if result is not None else "not_observed"] += 1
                     # A single-client diagnostic remains optional; fleet-wide
                     # authenticated cycle results are included in the aggregate checks.
+                    extra = {}
+                    if distribution:
+                        from scripts.audit_clientflow_managed_retention import collect_database
+                        from service1.clientflow_distribution import after_promotion, distribution_report
+                        audit = {"database": collect_database(session, registry, now=observed_at)}
+                        extra["audit"] = audit
                     rollback = (observe_rollback(session, next(iter(clients)), policy, registry,
-                        verified_store=verified, now=observed_at)
+                        verified_store=verified, now=observed_at, **extra)
                         if len(clients) == 1 else None)
+                    if distribution:
+                        coverage = after_promotion(session, policy, registry, exercise=clients,
+                                                   audit=audit, rollback=rollback, now=observed_at)
         original, current = os.fstat(fd), root.stat(follow_symlinks=False)
         if (original.st_dev, original.st_ino) != (current.st_dev, current.st_ino):
             raise ValueError("Store changed")
@@ -258,16 +267,22 @@ def observe_runtime():
         report["blockers"] = sorted(blockers)
         report["all_required_checks_passed"] = bool(reports) and not blockers
         report["qualification_counts"] = aggregate_counts(report)
+        if distribution:
+            return distribution_report(report, coverage, deployed)
         return report
     finally:
         os.close(fd)
 
 
 def main():
-    if sys.argv[1:] != ["--observe-runtime"]:
+    if sys.argv[1:] not in (["--observe-runtime"], ["--distribution-review"]):
         return 2
     try:
-        print(json.dumps(observe_runtime(), sort_keys=True))
+        review = sys.argv[1:] == ["--distribution-review"]
+        result = observe_runtime(distribution=True) if review else observe_runtime()
+        print(json.dumps(result, sort_keys=True))
+        if review and result["blockers"]:
+            return 3
         return 0
     except Exception as exc:
         print("MACHINE_QUALIFICATION_OBSERVATION=WAIT:" + type(exc).__name__, file=sys.stderr)

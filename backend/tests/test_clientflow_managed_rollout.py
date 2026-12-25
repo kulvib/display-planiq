@@ -389,6 +389,8 @@ def test_managed_order_receipt_binding_and_durable_read(creation_session):
                   "expected_organization_id": None}], organization_scope={"kind": "all"},
         confirmed=True, password="synthetic-test-password", request_id=request_id)
     identity = _managed_order_digest(body)
+    assert identity != _managed_order_digest(body.model_copy(update={"queue_offline": True}))
+    assert identity == _managed_order_digest(body.model_copy(update={"queue_offline": False}))
     assert identity == _managed_order_digest(body.model_copy(update={"password": "other"}))
     assert identity != _managed_order_digest(body.model_copy(update={"expected_revision": 999}))
     assert _managed_order_receipt(creation_session, request_id, 1) is None

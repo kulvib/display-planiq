@@ -1,5 +1,7 @@
 # ClientFlow signed manual rollback — staged implementation and operations
 
+See [I670 · Distribution qualification](CLIENTFLOW_I670_DISTRIBUTION.md) for the post-promotion review, disposable lab and remaining release gates.
+
 ## Status and critical safety boundary
 
 **Source implementation only. NOT approved for deployment, key provisioning, or release publication.**

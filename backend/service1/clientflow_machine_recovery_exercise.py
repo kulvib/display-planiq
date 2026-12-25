@@ -222,7 +222,8 @@ def reviewed_for(policy, client_id):
 
     managed.require(all(isinstance(pin, dict) and set(pin) == KEYS
                         for pin in REVIEW_PINS)
-                    and len({pin["target_release_id"] for pin in REVIEW_PINS}) == len(REVIEW_PINS),
+                    and len({(pin["source_release_id"], pin["target_release_id"])
+                             for pin in REVIEW_PINS}) == len(REVIEW_PINS),
                     "Invalid append-only machine recovery exercise pins")
     matches = [pin for pin in REVIEW_PINS
                if pin["target_release_id"] == policy.target["target_release_id"]

@@ -66,10 +66,8 @@ def select_pair(registry, *, source_id, target_id, ubuntu_version, installation_
 
 def require_local_source(registry, target):
     """Server is always preferred; corruption is not an implicit fallback."""
-    from .clientflow_rollback_inventory import _server_status
     rid = target["snapshot"]["target_release_id"]
-    status = _server_status(target) if rid in registry["retained_release_ids"] else "not_retained"
-    prep.require(status in {"absent", "not_retained"},
+    prep.require(rid not in registry["retained_release_ids"],
                  "Selected rollback requires Server staging or Server verification")
 
 

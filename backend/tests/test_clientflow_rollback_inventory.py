@@ -155,8 +155,9 @@ def test_rollback_projection_explains_closed_protocol_and_unreviewed_pair(monkey
     assert rows[0]["preferred_source"] is None
     monkeypatch.setattr(inventory, "_server_status", lambda row: "absent")
     rows = inventory.project_versions(registry, source=source, records=[local], ubuntu_version="26.04")
-    assert rows[0]["preferred_source"] == "local"
-    assert rows[0]["order_blockers"] == ["source_protocol_closed", "exact_pair_not_reviewed"]
+    assert rows[0]["preferred_source"] is None
+    assert rows[0]["order_available"] is False
+    assert rows[0]["order_blockers"] == ["server_not_verified"]
 
 
 def test_update_blocker_distinguishes_closed_transition_and_promoted_standard():

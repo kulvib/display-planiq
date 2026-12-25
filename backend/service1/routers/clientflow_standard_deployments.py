@@ -76,6 +76,7 @@ class ManagedOrder(StandardOrder):
     targets: list[Target] = Field(min_length=1, max_length=MANAGED_MAX_CLIENTS)
     organization_scope: RolloutScope
     request_id: UUID | None = None
+    queue_offline: bool = Field(default=False, strict=True)
 
 
 MANAGED_ORDER_RECEIPT = "managed_order_receipt_v1"
@@ -84,6 +85,8 @@ MANAGED_ORDER_RECEIPT = "managed_order_receipt_v1"
 def _managed_order_digest(body: ManagedOrder):
     from ..clientflow_local_retention_review import digest
     value = body.model_dump(mode="json", exclude={"password", "request_id"})
+    if not body.queue_offline:
+        value.pop("queue_offline")  # Keep older idempotency receipts valid.
     value["targets"].sort(key=lambda target: target["client_id"])
     # Preserve the distinction between an absent and explicitly null organization.
     if any("expected_organization_id" not in target.model_fields_set for target in body.targets):
@@ -615,7 +618,7 @@ def managed_deployment_availability(
         artifact = managed.require_store(policy)
         return {"available": True, "target_release_id": artifact["target_release_id"],
                 "target_version": artifact["target_version"], "source_version": policy.source["target_version"],
-                "source_versions": managed.source_versions(policy),
+                "source_versions": managed.source_versions(policy), "offline_queue_hours": 24,
                 "bundle_sha256": artifact["bundle_sha256"], "revision": control.revision,
                 "max_clients": managed.MAX_ORDER_CLIENTS, "max_concurrent": managed.MAX_CONCURRENT_DEPLOYMENTS,
                 "rollback_available": False}
@@ -647,6 +650,8 @@ def authorize_managed_deployments(
         managed.require(body.confirmed is True and body.target_release_id == policy.target["target_release_id"]
                         and body.expected_bundle_sha256 == policy.target["bundle_sha256"]
                         and body.expected_revision == policy.revision, "Releasebestilling matcher ikke politik")
+        managed.require(not body.queue_offline or body.request_id is not None, "Kø kræver bestillingsreference")
+        queue = {"queue_offline": True} if body.queue_offline else {}
         selected = managed.select_targets(policy, body.targets)
         managed.require_control(session, policy)
         if body.request_id is None:
@@ -671,7 +676,7 @@ def authorize_managed_deployments(
         verified = []
         for target in selected:
             client_policy = managed.policy_for_source(target.expected_source_version, policy)
-            client = managed.require_client(session, target.client_id, client_policy)
+            client = managed.require_client(session, target.client_id, client_policy, **queue)
             require_organization_binding(body.organization_scope, target, client)
             verified.append((client, client_policy))
         rows = []
@@ -681,12 +686,13 @@ def authorize_managed_deployments(
                 requested_by_user_id=int(user.id), **artifact, allow_downgrade=False,
                 reason=reason, managed_authority=managed.MANAGED_AUTHORITY,
                 managed_expected_source_version=client_policy.source["target_version"],
-                managed_expected_organization_id=client.organization_id)
+                managed_expected_organization_id=client.organization_id, **queue)
             add_audit_log(session, action="clientflow_managed_deployment_authorized", request=request,
                 actor=user, target_organization_id=client.organization_id, entity_type="clientflow_deployment",
                 entity_id=client.id, entity_label=f"{client.name} → {artifact['target_version']}",
                 severity="warning", details={"deployment_id": deployment.id, **artifact,
                     "source_release_id": client_policy.source["target_release_id"], "policy_revision": control.revision,
+                    "queue_offline": body.queue_offline,
                     "organization_scope": body.organization_scope.model_dump() if body.organization_scope else None,
                     "organization_id": client.organization_id, "allow_downgrade": False})
             rows.append({"deployment_id": deployment.id, "client_id": client.id, "state": "authorized"})

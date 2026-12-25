@@ -105,7 +105,7 @@ def project(registry, policy, *, inventory, archive, verified_store,
             "rollback_authorized":False,"reinstall_authorized":False}
 
 
-def observe(session, client_id, policy, registry, *, verified_store, now):
+def observe(session, client_id, policy, registry, *, verified_store, now, audit=None):
     """Run inside the existing read-only transaction and shared store lock."""
     try:
         if machine.fleet_scope(policy, client_id) is not None:
@@ -121,7 +121,7 @@ def observe(session, client_id, policy, registry, *, verified_store, now):
                   if scope["correction"] else machine.observe_existing_attempt(session))
         if actual is None or actual.get("deployment_state") != "succeeded":
             return _empty("waiting_installation")
-        database = collect_database(session, registry, now=now)
+        database = audit["database"] if audit is not None else collect_database(session, registry, now=now)
         managed.require(database["database_snapshot_complete"] is True
             and (scope.get("fleet") or set(database["clients"]) == {client_id}),
             "Exact client inventory required")
@@ -142,6 +142,8 @@ def observe(session, client_id, policy, registry, *, verified_store, now):
             and (scope.get("fleet") or (set(reconciled["installed"]) == {client_id}
                 and set(reconciled["installed_high_water"]) == {client_id})),
             "Target inventory differs")
+        if audit is not None:
+            audit["inventory"] = reports[client_id]["inventory"]
         archive = load_reference(registry)
         reference = next(row for row in archive["verified"] if row["snapshot"] == policy.target)
         record = managed.release_record(registry, target_id)

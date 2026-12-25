@@ -1,0 +1,392 @@
+"""I670. Evidence contracts only. Synthetic rows do not represent field tests."""
+
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import uuid
+
+import pytest
+
+from scripts import clientflow_distribution_vm as vm
+from service1 import clientflow_distribution as dist
+from service1 import clientflow_distribution_fleet as fleet
+from service1.clientflow_rotation_planning import fingerprint
+
+NOW = datetime(2026, 12, 25, 17, tzinfo=timezone.utc)
+ROOT = Path(__file__).resolve().parents[2] / "backend/service1"
+RUNTIME = "1" * 40
+
+
+def test_registry_independent_of_storage():
+    plan = dist.matrix()
+    assert len(plan.sources) == 22 and plan.target["target_release_sequence"] == 1273
+    assert {s["target_release_sequence"] for s in plan.sources.values()} == set(range(1250, 1273)) - {1253}
+    assert len(plan.retained) == 3 and len(set(plan.sources) - plan.retained) == 20
+    assert len({fingerprint(plan.edge(s)) for s in plan.sources}) == 22
+    with pytest.raises(ValueError):
+        plan.edge("clientflow-1.4.3-seq-1253")
+
+
+@pytest.mark.parametrize("case", ["missing", "extra", "wrong", "floor", "revoked", "reused"])
+def test_invalid_scope_cannot_shrink_denominator(case):
+    registry = dist.load_registry()
+    security = dist.read_release_security_policy()
+    if case == "missing":
+        registry["transitions"].pop()
+    if case == "extra":
+        registry["transitions"].append(registry["transitions"][-1])
+    if case == "wrong":
+        registry["transitions"][-1]["revision"] += 1
+    if case == "floor":
+        security["minimum_safe_release_sequence"] = 1251
+    if case == "revoked":
+        security["revoked_release_ids"] = [registry["active"]["target_release_id"]]
+    if case == "reused":
+        registry["releases"][0]["snapshot"]["bundle_sha256"] = registry["releases"][1]["snapshot"][
+            "bundle_sha256"
+        ]
+    with pytest.raises(ValueError):
+        dist.compile_matrix(registry, security)
+
+
+def proof(sid, index):
+    return dict(
+        source=sid,
+        journal_sha256=fingerprint([index, "update"]),
+        recovery_sha256=fingerprint([index, "recovery"]),
+        failed_deployment_id=str(uuid.uuid4()),
+    )
+
+
+def test_direct_original_history_only():
+    plan = dist.matrix()
+    newest = list(plan.sources)[-1]
+    measured = {3: proof(newest, 3), 4: proof(newest, 4)}
+    result = dist.direct_coverage(plan, measured)
+    assert result["authenticated_update_count"] == result["live_recovery_count"] == 1
+    assert len(result["paths"]) == 22 and len(result["blockers"]) == 2
+    measured = {i: proof(s, i) for i, s in enumerate(plan.sources, 1)}
+    assert dist.direct_coverage(plan, measured)["blockers"] == []
+    for key in ("journal_sha256", "recovery_sha256", "failed_deployment_id"):
+        reused = deepcopy(measured)
+        reused[2][key] = reused[1][key]
+        with pytest.raises(ValueError):
+            dist.direct_coverage(plan, reused)
+    measured[1].update(recovery_sha256=None, failed_deployment_id=None)
+    assert dist.direct_coverage(plan, measured)["blockers"] == ["incomplete_live_recovery_coverage"]
+
+
+def observation(plan):
+    data = dict(
+        runtime_commit=RUNTIME,
+        source_commit=plan.target["source_commit"],
+        release_id=plan.target_id,
+        observed_at=NOW.isoformat(),
+        observed_client_count=1,
+        deployment_authorized=False,
+        promotion_authorized=False,
+        all_required_checks_passed=True,
+        blockers=[],
+        checks={k: {"pass": 1, "fail": 0, "not_observed": 0} for k in dist.GATES},
+    )
+    data["qualification_counts"] = dist.aggregate_counts(data)
+    return data
+
+
+@pytest.mark.parametrize("gate", dist.GATES)
+def test_all_33_including_calendar_are_independently_required(gate):
+    plan = dist.matrix()
+    report = observation(plan)
+    assert dist.verify_observation(plan, report, runtime=RUNTIME, now=NOW)["gate_counts"]["pass"] == 33
+    report["checks"][gate] = {"pass": 0, "fail": 0, "not_observed": 1}
+    with pytest.raises(ValueError):
+        dist.verify_observation(plan, report, runtime=RUNTIME, now=NOW)
+    report.update(all_required_checks_passed=False, blockers=[gate])
+    report["qualification_counts"] = dist.aggregate_counts(report)
+    assert dist.verify_observation(plan, report, runtime=RUNTIME, now=NOW)["gate_counts"]["pass"] == 32
+
+
+@pytest.mark.parametrize("change", ["runtime_commit", "release_id", "source_commit", "observed_at"])
+def test_stale_pass_is_not_reusable(change):
+    plan = dist.matrix()
+    report = observation(plan)
+    report[change] = (NOW - timedelta(seconds=121)).isoformat() if change == "observed_at" else "0" * 40
+    with pytest.raises(ValueError):
+        dist.verify_observation(plan, report, runtime=RUNTIME, now=NOW)
+
+
+@pytest.mark.parametrize("ordinary", [True, False])
+def test_modes_must_agree_without_opening_closed_projection(ordinary):
+    plan = dist.matrix()
+    catalog = json.loads((ROOT / "clientflow_release_catalog.json").read_bytes())
+    original = deepcopy(catalog)
+    revision = plan.revision + (2 if ordinary else 1)
+    control = dict(
+        revision=revision,
+        stable_release_id=plan.target_id,
+        fleet_open=ordinary,
+        cutover_enabled=ordinary,
+        fresh_install_open=False,
+        stable_bundle_sha256=plan.target["bundle_sha256"],
+    )
+    projection = dict(
+        control,
+        phase="standard_baseline",
+        managed_catalog=True,
+        authorization_active=False,
+        rollback_available=False,
+        stable_version=plan.target["target_version"],
+        client_inventory_complete=True,
+        active_deployments_complete=True,
+        closed_standard_transition_pending=False,
+        successor_pilot_review_available=False,
+        standard_order_review_available=ordinary,
+        available_releases=[
+            dict(
+                release_id=plan.target_id,
+                version=plan.target["target_version"],
+                status="stable",
+                deployment_authorized=ordinary,
+            )
+        ],
+    )
+    args = dict(catalog=catalog, control=control, projection=projection, ordinary=ordinary)
+    if ordinary:
+        with pytest.raises(ValueError):
+            dist.verify_mode(plan, **args)
+        args["approved_revision"] = revision
+        with pytest.raises(ValueError):
+            dist.verify_mode(plan, **args)
+        catalog["managed_closed_standard"] = False
+        catalog["releases"][0]["update_allowed"] = True
+    assert dist.verify_mode(plan, **args) == ("ordinary" if ordinary else "closed")
+    for key in ("fresh_install_open", "fleet_open", "cutover_enabled", "client_inventory_complete"):
+        copy = deepcopy(args)
+        copy["projection"][key] = not projection[key]
+        with pytest.raises(ValueError):
+            dist.verify_mode(plan, **copy)
+    assert original == json.loads((ROOT / "clientflow_release_catalog.json").read_bytes())
+
+
+@pytest.mark.parametrize("size", [100, 200])
+def test_bounded_mixed_fleet_reconnect_and_scope(size):
+    plan = dist.matrix()
+    sources = list(plan.sources)
+    clients = {
+        i: dict(
+            organization_id=i % 5 + 1,
+            release_id=sources[i % 22],
+            online=i % 3 != 0,
+            busy=False,
+            evidence="durable_installation",
+        )
+        for i in range(1, size + 1)
+    }
+    orders = {
+        i: dict(requested_at=NOW, organization_id=c["organization_id"], release_id=c["release_id"])
+        for i, c in clients.items()
+    }
+    changes = [
+        ("organization_id", 9),
+        ("release_id", "unknown"),
+        ("online", None),
+        ("busy", True),
+        ("evidence", "unclassified_registration"),
+    ]
+    for index, (key, value) in enumerate(changes, 1):
+        clients[index][key] = value
+    orders[6]["requested_at"] -= timedelta(days=1)
+    active = {7, 8}
+
+    def run():
+        return fleet.preview_fleet(
+            plan, clients, verified_sources=set(sources), active=active, selected=orders, now=NOW
+        )
+
+    first = run()
+    assert not first["deployment_authorized"] and sum(first["counts"].values()) == size
+    assert list(first["clients"].values())[:8] == [
+        "expired",
+        "organization_changed",
+        "source_changed",
+        "unverified",
+        "conflict",
+        "unverified",
+        "in_progress",
+        "in_progress",
+    ]
+    assert first["counts"]["revalidate"] == 2 and first["counts"]["waiting_capacity"] > 0
+    assert first["clients"][9] == "waiting_offline"
+    clients[9]["online"] = True
+    assert run()["clients"][9] == "revalidate"
+    active.update((10, 11))
+    assert "revalidate" not in run()["counts"]
+    assert run() == run()
+    orders[999] = orders[9]
+    with pytest.raises(ValueError):
+        run()
+
+
+def test_expiry_never_cancels_admitted_or_machine_work(monkeypatch):
+    calls = []
+    monkeypatch.setitem(
+        sys.modules,
+        "service1.clientflow_deployments",
+        SimpleNamespace(cancel_deployment=lambda *a, **k: calls.append(k["deployment_id"])),
+    )
+    row = SimpleNamespace(
+        id="test",
+        state="authorized",
+        requested_by_user_id=1,
+        requested_at=NOW.replace(tzinfo=None),
+        completed_at=None,
+    )
+    assert fleet.order_window(None, row, now=NOW)
+    assert not fleet.order_window(None, row, now=NOW + fleet.QUEUE_WINDOW)
+    row.state = "activating"
+    with pytest.raises(ValueError):
+        fleet.order_window(None, row, now=NOW + fleet.QUEUE_WINDOW)
+    row.state, row.requested_by_user_id = "authorized", None
+    with pytest.raises(ValueError):
+        fleet.order_window(None, row, now=NOW + fleet.QUEUE_WINDOW)
+    assert calls == ["test"]
+
+
+def test_retention_and_server_precedence():
+    plan = dist.matrix()
+    prev, older, oldest = list(plan.sources)[-3:][::-1]
+    known = {**plan.sources, plan.target_id: plan.target}
+    inv = {s: known[s]["bundle_sha256"] for s in (plan.target_id, prev, older, oldest)}
+    args = dict(inventory=inv, active=plan.target_id, previous=prev, complete=True, protected=set())
+    assert fleet.retention(plan, **args)["review_candidates"] == [oldest]
+    assert fleet.rollback_route(plan, prev, verified_server=inv, verified_local=inv) == "server"
+    assert fleet.rollback_route(plan, older, verified_server={}, verified_local=inv) == "local"
+    with pytest.raises(ValueError):
+        fleet.rollback_route(plan, prev, verified_server={}, verified_local=inv)
+    for change in (
+        dict(complete=False),
+        dict(protected={older, oldest}),
+        dict(inventory={**inv, oldest: "x"}),
+    ):
+        result = fleet.retention(plan, **{**args, **change})
+        assert result["blockers"] and not result["deletion_authorized"] and not result["review_candidates"]
+
+
+def test_guest_proof_binds_source_target_fault_downloads_and_reboot(tmp_path):
+    plan = dist.matrix()
+    source = next(iter(plan.sources))
+    request = dict(
+        protocol=vm.PROTOCOL,
+        uuid=str(uuid.uuid4()),
+        edge=plan.edge(source),
+        image_sha256="b" * 64,
+        nonce="c" * 64,
+    )
+    exchange = dict(
+        source=source,
+        source_sha256=plan.sources[source]["bundle_sha256"],
+        target=plan.target_id,
+        target_sha256=plan.target["bundle_sha256"],
+        journal_sha256="d" * 64,
+        credential_sha256="e" * 64,
+        authenticated_downloads=2,
+        events=vm.EVENTS,
+    )
+    result = dict(
+        request=request,
+        boot=str(uuid.uuid4()),
+        reboot=str(uuid.uuid4()),
+        active=plan.target_id,
+        restored=source,
+        interruption="staged_sigkill_resumed",
+        failure="health_check",
+        high_water=1273,
+        identity_sha256="a" * 64,
+        exchange=exchange,
+        services=["source", "restored", "target", "rebooted"],
+    )
+    case = dict(vm.validate_result(result, request), proof=result)
+    assert case["source"] == source
+    batch = tmp_path / "report.json"
+    batch.write_text(json.dumps(vm.summary(plan, [case], [])))
+    images = {rid: fingerprint(rid) for rid in plan.sources}
+    with pytest.raises(ValueError):
+        vm.collect([batch], images)
+    images[source] = request["image_sha256"]
+    merged = vm.collect([batch], images)
+    assert not merged["vm_matrix_complete"] and not merged["counts_as_live"]
+    with pytest.raises(ValueError):
+        vm.collect([batch, batch], images)
+    for change in (
+        dict(interruption=None),
+        dict(reboot=result["boot"]),
+        dict(high_water=1272),
+        dict(services=[]),
+        dict(request={**request, "nonce": "0" * 64}),
+        dict(restored=plan.target_id),
+        dict(exchange={**exchange, "authenticated_downloads": 1}),
+        dict(exchange={**exchange, "events": vm.EVENTS[::-1]}),
+    ):
+        with pytest.raises(ValueError):
+            vm.validate_result({**result, **change}, request)
+
+
+def test_no_guest_host_bridge_or_unverified_media(tmp_path):
+    cmd = vm.command("overlay", "approved", "proof", "config", str(uuid.uuid4()))
+    assert cmd[cmd.index("-nic") + 1] == "none"
+    assert "readonly=on" in " ".join(cmd) and "-virtfs" not in cmd
+    path = tmp_path / "image"
+    path.write_bytes(b"test")
+    alias = tmp_path / "alias"
+    alias.symlink_to(path)
+    for p in (path, alias):
+        with pytest.raises(ValueError):
+            vm.verified_file(p, "0" * 64)
+    with pytest.raises(ValueError):
+        vm.verified_file(path, "0" * 64, size=1)
+
+
+def test_closed_33_and_distribution_have_independent_verdicts():
+    plan = dist.matrix()
+    report = observation(plan)
+    report["observed_at"] = datetime.now(timezone.utc).isoformat()
+    coverage = dict(
+        dist.direct_coverage(plan, {3: proof(list(plan.sources)[-1], 3)}),
+        target=plan.target_id,
+        registry_sha256=plan.registry_sha256,
+        security_sha256=plan.security_sha256,
+        revision=plan.revision + 1,
+    )
+    result = dist.distribution_report(report, coverage, RUNTIME)
+    assert result["gate_counts"]["pass"] == 33 and result["authenticated_update_count"] == 1
+    assert set(result["blockers"]) == {
+        "missing_authenticated_direct_updates",
+        "incomplete_live_recovery_coverage",
+        "selected_rollback_review_required",
+    }
+    assert all(result[k] is False for k in dist.NO_GRANT)
+    with pytest.raises(ValueError):
+        dist.distribution_report(report, dict(coverage, revision=plan.revision), RUNTIME)
+
+
+def test_authenticated_local_rollback_dependency_survives_retention():
+    plan = dist.matrix()
+    latest, middle, old = list(plan.sources)[-3:][::-1]
+    inventory = dict(
+        active_release_id=plan.target_id,
+        previous_release_id=latest,
+        highest_release_sequence=1273,
+        records=[plan.target, plan.sources[latest], plan.sources[middle], plan.sources[old]],
+    )
+    rollback = dict(state="observed", candidates=[dict(source="local", sequence=1270)])
+    result = dist.review_local(plan, inventory, rollback, complete=True)
+    assert old in result["keep"] and result["review_candidates"] == [middle]
+    rollback["candidates"].append(dict(source="local", sequence=1271))
+    result = dist.review_local(plan, inventory, rollback, complete=True)
+    assert result["blockers"] and result["review_candidates"] == []
+    rollback["candidates"].append(dict(source="local", sequence=1272))
+    with pytest.raises(ValueError):
+        dist.review_local(plan, inventory, rollback, complete=True)

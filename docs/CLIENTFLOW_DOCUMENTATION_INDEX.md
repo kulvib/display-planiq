@@ -1,5 +1,7 @@
 # ClientFlow documentation index and consolidation audit
 
+See [I670 · Distribution qualification](CLIENTFLOW_I670_DISTRIBUTION.md) for the post-promotion review, disposable lab and remaining release gates.
+
 See [I668 · Formal release review](CLIENTFLOW_I668_FORMAL_REVIEW.md) for the 1273 technical decision, approved archive replay and remaining distribution requirements.
 
 [I667 · Machine acceptance and closed promotion review](CLIENTFLOW_I667_MACHINE_ACCEPTANCE.md) — Current 1273 evidence and operating procedure. The inventory below remains a dated snapshot.
