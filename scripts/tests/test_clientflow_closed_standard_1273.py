@@ -99,3 +99,31 @@ def test_control_revision_advances_but_browser_stays_on_installed_order(monkeypa
                     dict(managed_rollout=dict(projected["managed_rollout"], revision=24))):
         with pytest.raises(ValueError):
             admin.compare_projection(dict(projected, **changes), p, **kw)
+
+
+def test_historical_byte_audit_requires_the_reviewed_pair_before_download(tmp_path, monkeypatch):
+    import shutil
+    from scripts import verify_clientflow_managed_archive as archive
+
+    source = tmp_path / "backend/service1"
+    shutil.copytree(archive.ROOT / "backend/service1", source)
+    download = Mock(side_effect=RuntimeError("archive boundary"))
+    monkeypatch.setattr(archive, "audit", download)
+    with pytest.raises(RuntimeError, match="archive boundary"):
+        archive.review_successor(tmp_path)
+    for name in ("clientflow_closed_selection.json", "clientflow_release_catalog.json"):
+        path = source / name
+        raw = path.read_bytes()
+        path.write_bytes(raw + b"\n")
+        with pytest.raises(archive.ArchiveDenied, match="digest changed"):
+            archive.review_successor(tmp_path)
+        path.write_bytes(raw)
+    (source / "clientflow_closed_selection.json").unlink()
+    with pytest.raises(archive.ArchiveDenied, match="Live catalogue differs"):
+        archive.review_successor(tmp_path)
+    assert download.call_count == 1
+
+
+def test_cleanup_protects_the_selected_release():
+    from scripts import prune_clientflow_release_retention as cleanup
+    assert cleanup._catalog_pinned_release_ids() == {"clientflow-1.4.23-seq-1273"}

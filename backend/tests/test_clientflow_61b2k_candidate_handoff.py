@@ -469,9 +469,10 @@ def _scenario_closed(scenario, version, seq):
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, destination)
         from scripts.tests.qualification_registry_fixture import (
-            historical_1257_build_registry_bytes, historical_1256_1257_transaction_bytes,
+            closed_1255_catalog_bytes, historical_1257_build_registry_bytes, historical_1256_1257_transaction_bytes,
             historical_1256_1259_controller_bytes,
         )
+        (repo / 'backend/service1/clientflow_release_catalog.json').write_bytes(closed_1255_catalog_bytes())
         (repo / 'backend/service1/clientflow_managed_release_registry.json').write_bytes(
             historical_1257_build_registry_bytes())
         (repo / 'client/release/lib/clientflow_release/transaction.py').write_bytes(
