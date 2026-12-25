@@ -1,5 +1,7 @@
 # ClientFlow canonical release procedure
 
+See [I668 · Formal release review](docs/CLIENTFLOW_I668_FORMAL_REVIEW.md) for the 1273 technical decision, approved archive replay and remaining distribution requirements.
+
 [I667 · Machine acceptance and closed promotion review](docs/CLIENTFLOW_I667_MACHINE_ACCEPTANCE.md) — Use the technical decision and read-only review after all 33 live checks. Promotion still requires separate authority.
 
 This procedure records the v2 release contract and historical transition details. For all future releases, the binding [ClientFlow release compatibility and operations policy](docs/CLIENTFLOW_RELEASE_COMPATIBILITY_POLICY.md) applies. Every new release must prove direct compatibility with all supported installed sources before ordinary release approval; older examples do not grant current authority or override that requirement. Existing executable safety gates remain in force until replaced by reviewed implementation.

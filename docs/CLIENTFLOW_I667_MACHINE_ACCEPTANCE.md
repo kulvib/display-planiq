@@ -1,5 +1,7 @@
 # I667 · ClientFlow technical acceptance and closed promotion review
 
+See [I668 · Formal release review](CLIENTFLOW_I668_FORMAL_REVIEW.md) for the 1273 technical decision, approved archive replay and remaining distribution requirements.
+
 This is the current procedure for the reviewed exercise on a closed general release. Follow the [release runbook](CLIENTFLOW_RELEASE_RUNBOOK.md) for building and installing the release, the [gate inventory](PLANIQ_DISPLAY_69F_C_QUALIFICATION_GATES.md) for each required proof, and the [compatibility policy](CLIENTFLOW_RELEASE_COMPATIBILITY_POLICY.md) for distribution. No operator can submit a report, supply a client ID, import an approval, or override a gate here.
 
 ## Verified baseline on 25 December 2026

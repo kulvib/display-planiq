@@ -3,7 +3,8 @@
 
 The read-only observer is just a scheduling hint. Re-acquire canonical CI,
 locked store, authenticated fleet, installation, recovery and browser proofs.
-Only --record appends an audit event. No mode issues an order or applies a plan.
+Only --record writes here. A separate operator CLI may record proposal review.
+No mode issues an order or applies a plan.
 """
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -95,7 +96,7 @@ def _observer(session, write):
         yield reader
 
 
-def _evaluate(session, *, policy, runtime, ci, runtime_ci, write):
+def _evaluate(session, *, policy, runtime, ci, runtime_ci, write, formal=False, replay=None):
     require(matches_source_observation(runtime_ci, runtime), "Unverified runtime CI")
     registry = managed.load_registry()
     scope = _identity(session, policy, runtime)
@@ -123,31 +124,57 @@ def _evaluate(session, *, policy, runtime, ci, runtime_ci, write):
                 "proposal_sha256": fingerprint(proposal), "runtime_ci_sha256": fingerprint(runtime_ci),
                 "runtime_ci_run": runtime_ci["run_id"], "runtime_ci_attempt": runtime_ci["run_attempt"]}
     state, decision = acceptance.record(session, policy, identity, report, write=write, now=_now())
+    if formal:
+        from scripts.clientflow_formal_review import review
+        require(not write and state == "already_recorded", "Existing decision required")
+        return review(session, policy=policy, registry=registry, identity=identity,
+                      decision=decision, proposal=proposal, replay=replay, report=report, now=_now())
     return {"state": state, "decision_sha256": decision,
             "prepared_sources": compatibility["preparation_count"], "direct_forward_certified": False,
             "review": proposal, "promotion_authorized": False, "deployment_authorized": False}
 
 
-def _transaction(engine, *, policy, runtime, ci, runtime_ci, write, fd, started):
+def _transaction(engine, *, policy, runtime, ci, runtime_ci, write, fd, started, formal=False, replay=None, operator=None):
+    require(not (write and formal), "Formal review is read-only")
+    require(operator is None or formal and not write, "Separate operator review required")
+    recording = write or operator is not None
     with Session(engine, autoflush=False) as session, session.begin():
-        session.execute(text("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ WRITE" if write
+        session.execute(text("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ WRITE" if recording
                              else "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
         session.execute(text("SET LOCAL statement_timeout = '30s'"))
         session.execute(text("SET LOCAL lock_timeout = '2s'"))
-        if write:
+        if recording:
             # One decision writer per database, including overlapping workers
             # during restart. Serializable predicate reads protect the empty case.
             require(session.execute(text("SELECT pg_try_advisory_xact_lock(667, 1)")).scalar_one()
                     is True, "Decision already in progress")
-        result = _evaluate(session, policy=policy, runtime=runtime, ci=ci, runtime_ci=runtime_ci,
-                           write=write)
+        if operator is not None:
+            # Exclude concurrent client orders and operator decisions. Keep
+            # qualification strictly read-only, even for this audit append.
+            from scripts.clientflow_formal_review import record_closed_review
+            clients = session.exec(select(managed.Client.id).order_by(managed.Client.id)
+                                   .limit(MAX_REVIEW_CLIENTS + 1).with_for_update()).all()
+            require(0 < len(clients) <= MAX_REVIEW_CLIENTS, "Client inventory changed")
+            managed.require_control_binding(session, policy, lock=True)
+        with _observer(session, operator is not None) as reader:
+            result = _evaluate(reader, policy=policy, runtime=runtime, ci=ci, runtime_ci=runtime_ci,
+                               write=write, formal=formal, replay=replay)
+        if operator is not None:
+            result = record_closed_review(session, result, expected_review=operator[0],
+                                          expected_revision=operator[1])
         require(os.path.samestat(os.fstat(fd), STORE.stat(follow_symlinks=False))
                 and 0 <= time.monotonic() - started <= acceptance.MAX_AGE,
                 "Stale decision or replaced store")
     return result
 
 
-def run(*, write):
+def run(*, write, formal=False, operator=None):
+    if operator is not None:
+        require(formal and not write and os.geteuid() != 0
+                and isinstance(operator, tuple) and len(operator) == 2
+                and re.fullmatch("[0-9a-f]{64}", operator[0]) and type(operator[1]) is int,
+                "Invalid operator review")
+    require(not (write and formal), "Formal review is read-only")
     from service1.db import engine, IS_PRODUCTION
 
     runtime = os.environ.get("RENDER_GIT_COMMIT", "")
@@ -165,6 +192,12 @@ def run(*, write):
     # No network access while holding a store or database lock.
     ci = observe_source_ci(policy.target["source_commit"])
     runtime_ci = ci if runtime == policy.target["source_commit"] else observe_source_ci(runtime)
+    replay = None
+    if formal:
+        from scripts.clientflow_formal_review import archive_binding, observe_replay
+        registry = managed.load_registry()
+        matrix = acceptance.verified_compatibility(registry, policy)
+        replay = observe_replay(runtime, archive_binding(policy, registry, matrix))
     fd = _open_secure_directory(STORE)
     try:
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -175,7 +208,7 @@ def run(*, write):
         require(actual == {rid: managed.release_record(registry, rid)["snapshot"]
                            for rid in registry["retained_release_ids"]}, "Unverified artifact store")
         return _transaction(engine, policy=policy, runtime=runtime, ci=ci, runtime_ci=runtime_ci,
-                            write=write, fd=fd, started=started)
+                            write=write, fd=fd, started=started, formal=formal, replay=replay, operator=operator)
     finally:
         os.close(fd)
 

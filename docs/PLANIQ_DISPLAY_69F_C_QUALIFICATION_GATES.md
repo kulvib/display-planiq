@@ -1,5 +1,7 @@
 # 69F — current 33-gate qualification contract and historical 69F-C note
 
+See [I668 · Formal release review](CLIENTFLOW_I668_FORMAL_REVIEW.md) for the 1273 technical decision, approved archive replay and remaining distribution requirements.
+
 [I667 · Machine acceptance and closed promotion review](CLIENTFLOW_I667_MACHINE_ACCEPTANCE.md) — All 33 checks including the scheduled calendar cycle remain mandatory. A successful observation schedules independent verification.
 
 Gate inventory: I309, 2026-12-13; I335 source cross-check and current handoff below. This is the ordered gate index for

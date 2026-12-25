@@ -1,5 +1,7 @@
 # ClientFlow mandatory release compatibility and operations policy
 
+See [I668 · Formal release review](CLIENTFLOW_I668_FORMAL_REVIEW.md) for the 1273 technical decision, approved archive replay and remaining distribution requirements.
+
 [I667 · Machine acceptance and closed promotion review](CLIENTFLOW_I667_MACHINE_ACCEPTANCE.md) — The reviewed 1273 matrix covers 22 preparation paths. Ordinary direct upgrades remain uncertified.
 
 Operator-approved development requirement — 2026-12-01.
