@@ -155,6 +155,13 @@ try:
     state["staged_release_id"] = None
     layout.active.symlink_to("releases/" + sid)
     transaction.save_state(layout, state)
+    probe = None
+    runtime_probes = []
+    if "isolated" in target:
+        import runpy
+        module = runpy.run_path(target["isolated"]["helper"])
+        probe = module["Client"](target["isolated"], library)
+        test_bundle = probe.download(0)
     if candidate:  # Approved TAR replay has no unsigned candidate.
         reject(candidate, tid, target["candidate_sha256"])
     reject(test_bundle, tid, "0" * 64)
@@ -187,7 +194,7 @@ try:
     transaction.atomic_write_json(identity, {"client_id": 424242, "kiosk_user": "ci-kiosk"}, mode=0o600)
     identity_bytes = identity.read_bytes()
     coordinator = layout.path("/var/lib/clientflow/install-coordinator")
-    operation = str(uuid4())
+    operation = probe.operation if probe else str(uuid4())
     transaction.install_coordinator.claim(owner="update_clientflow", operation_id=operation, root=coordinator)
     original_apply = transaction._apply_definitions
     events = []
@@ -241,7 +248,15 @@ try:
         # Layout, before returning without querying the host service manager.
         original_health(value, release_id, timeout=timeout)
         events.append("health:" + release_id)
-        if release_id == tid and fail_target:
+        fault = release_id == tid and fail_target
+        if probe:
+            snapshot = target["isolated"]["target"] if release_id == tid else source
+            ok = module["runtime_health"](value, release_id, snapshot["target_version"], fault)
+            require(ok == (not fault), "active_process_health_mismatch")
+            runtime_probes.append({"release": release_id, "healthy": ok})
+            if not ok:
+                probe.report("health_failed")
+        if fault:
             raise injected_failure
         healthy.append(release_id)
 
@@ -289,6 +304,9 @@ try:
         require(layout.state_file.read_bytes() == before and not events
                 and transaction._read_active_release_id(layout) == sid, "denied_activation_mutated_state")
 
+    if probe:
+        probe.report("staged")
+        probe.report("activation_started")
     try:
         activate(target["test_reference"], operation)
     except transaction.TransactionError as error:
@@ -315,11 +333,17 @@ try:
         require("failed_units" not in failure_record["activation_failure"],
                 "unexpected_legacy_structured_failure")
     transaction.install_coordinator.release(owner="update_clientflow", operation_id=operation, root=coordinator)
+    if probe:
+        probe.report("automatic_rollback_completed")
+        test_bundle = probe.download(1)
     # A new exact test operation, not a bypass of a real backend authorization.
     require(stage(test_bundle, tid, target["test_bundle_sha256"])["status"] == "already_staged",
             "retry_stage_not_idempotent")
-    operation = str(uuid4())
+    operation = probe.operation if probe else str(uuid4())
     transaction.install_coordinator.claim(owner="update_clientflow", operation_id=operation, root=coordinator)
+    if probe:
+        probe.report("staged")
+        probe.report("activation_started")
     fail_target = False
     result = activate(target["test_reference"], operation)
     committed = transaction.load_state(layout)
@@ -334,6 +358,9 @@ try:
     transaction.install_coordinator.release(owner="update_clientflow", operation_id=operation, root=coordinator)
     require(transaction.install_coordinator.snapshot(root=coordinator) is None,
             "test_installation_coordinator_not_released")
+    if probe:
+        probe.report("succeeded")
+        print("ISOLATED_RUNTIME_PROBES=" + json.dumps(runtime_probes))
     print("HISTORICAL_STAGING_EVIDENCE=" + json.dumps({
         "source_release_id": sid, "candidate_sha256": target["candidate_sha256"],
         "test_bundle_sha256": target["test_bundle_sha256"],

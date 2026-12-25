@@ -160,8 +160,12 @@ def _transaction(engine, *, policy, runtime, ci, runtime_ci, write, fd, started,
             result = _evaluate(reader, policy=policy, runtime=runtime, ci=ci, runtime_ci=runtime_ci,
                                write=write, formal=formal, replay=replay)
         if operator is not None:
-            result = record_closed_review(session, result, expected_review=operator[0],
+            change = record_closed_review(session, result, expected_review=operator[0],
                                           expected_revision=operator[1])
+            if len(operator) == 3:
+                from scripts.clientflow_closed_promotion import authorize
+                change = authorize(session, result, change, operator[2], now=_now())
+            result = change
         require(os.path.samestat(os.fstat(fd), STORE.stat(follow_symlinks=False))
                 and 0 <= time.monotonic() - started <= acceptance.MAX_AGE,
                 "Stale decision or replaced store")
@@ -171,7 +175,8 @@ def _transaction(engine, *, policy, runtime, ci, runtime_ci, write, fd, started,
 def run(*, write, formal=False, operator=None):
     if operator is not None:
         require(formal and not write and os.geteuid() != 0
-                and isinstance(operator, tuple) and len(operator) == 2
+                and isinstance(operator, tuple) and len(operator) in (2, 3)
+                and (len(operator) == 2 or re.fullmatch("[0-9a-f]{64}", operator[2]))
                 and re.fullmatch("[0-9a-f]{64}", operator[0]) and type(operator[1]) is int,
                 "Invalid operator review")
     require(not (write and formal), "Formal review is read-only")

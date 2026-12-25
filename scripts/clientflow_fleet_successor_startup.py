@@ -14,6 +14,7 @@ import sys
 import tempfile
 
 from scripts import clientflow_closed_correction_startup as legacy
+from service1.clientflow_closed_selection import selection
 from service1.clientflow_closed_correction_transaction import (
     ClosedCorrectionRotation, _control_row, classify_binding,
     expected_forward_receipt, filesystem_plan,
@@ -210,6 +211,44 @@ def verify_live_authority(conn, old, review, plan, *, restoring, completed, resu
                 "Fresh fleet dependency evidence missing")
 
 
+def _closed_peer(conn, transaction, selected):
+    from sqlmodel import Session
+    from scripts import clientflow_rotation_startup as startup
+    from scripts.clientflow_closed_promotion import apply_locked
+
+    with Session(bind=conn, autoflush=False, join_transaction_mode="rollback_only") as session:
+        proof = apply_locked(session, selected, now=datetime.now(timezone.utc))
+        session.commit()  # flush only, outer transaction still owned by the peer
+    require(transaction.is_active and conn.in_transaction(), "Closed peer lost transaction")
+    startup.write_message(sys.stdout.buffer, {"ready": True})
+    require(startup.read_message(sys.stdin.buffer) == {"commit_closed": fingerprint(selected)}
+            and selection() == selected and _control_row(conn) == proof["control"],
+            "Closed commit not confirmed")
+    transaction.commit()
+    startup.write_message(sys.stdout.buffer, {"committed_closed": fingerprint(selected)})
+
+
+def _closed_startup(fd, owner, review, plan, selected, command, request):
+    from scripts import clientflow_rotation_startup as startup
+    from scripts import clientflow_chain_retirement_startup as retirement
+
+    def under_lock(store):
+        scopes = retirement.reviewed_scopes(plan)
+        require(not retirement.journal_scope(fd, scopes), "Pending retirement")
+        observations = retirement.verify_alias_graph(fd, store, scopes,
+            retirement.active_snapshots(load_registry()), artifact_owner=owner)
+        require(len(observations) == len(scopes) > 0 and all(row["completed"] for row in observations),
+                "Incomplete retirement")
+        with legacy.peer_scope(command, request) as peer:
+            require(selection() == selected and not present(fd)
+                    and os.path.samestat(os.fstat(store), os.stat("store", dir_fd=fd, follow_symlinks=False)),
+                    "Closed selection or store changed")
+            peer.finish({"commit_closed": fingerprint(selected)}, {"committed_closed": fingerprint(selected)})
+
+    startup.verify_completed_store(fd, plan, review["current_control"],
+        plan["proposed_registry_fingerprint"], artifact_owner=owner, under_lock=under_lock)
+
+
 def worker():
     from scripts import clientflow_rotation_startup as startup
     from scripts.clientflow_rotation_lock_review import lock_authority
@@ -230,6 +269,14 @@ def worker():
         transaction = conn.begin()
         try:
             lock_authority(conn)
+            selected = selection()
+            if selected is not None:
+                require(request["completed"] is True and request["restoring"] is False
+                        and request["resuming"] is False and request["verified_archive"] == {}
+                        and plan["proposed_registry_fingerprint"] == fingerprint(load_registry()),
+                        "Unexpected promotion request")
+                _closed_peer(conn, transaction, selected)
+                return
             verify_live_authority(conn, old, review, plan, restoring=request["restoring"],
                 completed=request["completed"], resuming=request["resuming"],
                 verified_archive=request["verified_archive"], available_bytes=request["available_bytes"])
@@ -264,6 +311,9 @@ def execute(fd, *, mode):
     restoring = mode == MODES[1]
     resume = "new" if restoring else resume_state(fd, review, plan)
     completed, resuming = resume == "completed", resume == "pending"
+    selected_closed = selection()
+    if selected_closed is not None:
+        require(completed and not restoring and not resuming, "Promotion cannot rotate or restore")
     with tempfile.TemporaryDirectory(prefix="clientflow-fleet-archive-", dir="/tmp") as tmp:
         stage = Path(tmp)
         require(stage.stat().st_dev != startup.MOUNT.stat().st_dev, "Archive staging must be off mount")
@@ -279,6 +329,10 @@ def execute(fd, *, mode):
                    "available_bytes": fs.f_bavail * fs.f_frsize}
         command = ["gosu", "display_app", sys.executable, "-u",
                    str(startup.ROOT / "scripts/clientflow_rotation_startup.py"), WORKER]
+        if selected_closed is not None:
+            _closed_startup(fd, owner, review, plan, selected_closed, command, request)
+            print("DISPLAY_CLOSED_PROMOTION=BOUND")
+            return
         from scripts import clientflow_chain_retirement_startup as retirement
         if not (restoring or completed or resuming):
             # Earlier completed generations must be retired on their own

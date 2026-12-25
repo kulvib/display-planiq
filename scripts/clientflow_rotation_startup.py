@@ -647,7 +647,7 @@ def verify_completion_receipt(fd, plan, control, binding):
     require(verified, "Completion receipt differs from deployed registry")
 
 
-def verify_completed_store(fd, plan, control, binding, *, artifact_owner):
+def verify_completed_store(fd, plan, control, binding, *, artifact_owner, under_lock=None):
     """Verify exact terminal receipt and actual active bytes; no mutation."""
     verify_completion_receipt(fd, plan, control, binding)
     snapshots = plan["rotation_snapshots"]
@@ -673,6 +673,8 @@ def verify_completed_store(fd, plan, control, binding, *, artifact_owner):
         current = os.stat("store", dir_fd=fd, follow_symlinks=False)
         require((current.st_dev, current.st_ino) == (info.st_dev, info.st_ino),
                 "Store changed during startup verification")
+        if under_lock is not None:
+            under_lock(store)
     finally:
         os.close(store)
 

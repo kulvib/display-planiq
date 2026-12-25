@@ -24,13 +24,14 @@ from service1.native_rdp_admission import matches_completed_update
 require = managed.require
 WORKFLOW = "release-approved-direct.yml"
 STEPS = ("Check scope and canonical CI", "Verify registered GitHub archives",
+         "Prepare isolated authentication runtime",
          "Execute each historical updater against the approved target", "Preserve exact transaction evidence")
 EVENTS = ("download_started", "bundle_verified", "staged", "activation_started",
           "health_check_started", "succeeded")
 
 
 def archive_binding(policy, registry, matrix):
-    return {"registry_sha256": fingerprint(registry), "security_sha256": matrix["security_sha256"],
+    return {"protocol": "isolated-dpop-runtime-v2", "registry_sha256": fingerprint(registry), "security_sha256": matrix["security_sha256"],
             "review_sha256": matrix["review_sha256"], "revision": policy.revision,
             "target": policy.target, "sources": matrix["source_ids"]}
 
@@ -84,7 +85,7 @@ def observe_replay(runtime, binding):
     require(all(latest[k] == run[k] for k in ("id", "run_attempt", "head_sha", "status", "conclusion")),
             "Replay changed during review")
     return {"run_id": rid, "attempt": attempt, "job_id": job["id"], "artifact_id": item["id"],
-            "digest": item["digest"], "binding_sha256": fingerprint(binding), "runtime": runtime}
+            "expires_at": item["expires_at"], "digest": item["digest"], "binding_sha256": fingerprint(binding), "runtime": runtime}
 
 
 def event_chain(order, events, credential, now):
@@ -187,11 +188,18 @@ def assess(policy, registry, matrix, fleet, replay, observed, exercise_id, admin
         distribution.append("incomplete_live_recovery_coverage")
     return {"closed_review_blockers": blockers, "ordinary_distribution_blockers": distribution,
             "fleet_count": len(clients), "offline_count": sum(v["online"] is False for v in clients.values()),
+            "installations_sha256": fingerprint({cid: [item["release_id"], item["evidence"]]
+                                                   for cid, item in clients.items()}),
             "fleet_sha256": fingerprint(clients), "journal_set_sha256": fingerprint(observed),
             "authenticated_update_count": len(live_sources),
+            "isolated_authenticated_update_count": len(sources) if replay is not None else 0,
+            "isolated_authenticated_recovery_count": len(sources) if replay is not None else 0,
+            "live_recovery_count": len(recovery_sources),
             "approved_replay_count": len(sources) if replay is not None else 0,
             "missing_authenticated_sources": missing, "replay": replay,
             "paths": [{"source": sid, "retained": sid in held, "prepared": True,
+                       "isolated_authenticated_update": replay is not None,
+                       "isolated_authenticated_recovery": replay is not None,
                        "approved_replay": replay is not None, "authenticated_update": sid in live_sources,
                        "authenticated_recovery": sid in recovery_sources} for sid in sources],
             "closed_review_ready": not blockers, "direct_forward_certified": False,
@@ -225,7 +233,16 @@ def review(session, *, policy, registry, identity, decision, proposal, replay, r
         require(row["proofs"].count(expected) == 1, "Qualified recovery and original retry differ")
     assessment = assess(policy, registry, identity["compatibility"], fleet, replay, observed,
                         scope["client_id"], active_superadmin_count(session))
-    result = {"schema_version": 1, "runtime": scope["runtime_commit"], "technical_decision": decision,
+    from service1.clientflow_machine_acceptance import GATES
+    evidence = identity["evidence"]
+    require(len(GATES) == 33 and set(evidence["gate_sources"]) == set(GATES)
+            and all(isinstance(evidence["gate_sources"][k], str) and evidence["gate_sources"][k] for k in GATES)
+            and all(re.fullmatch("[0-9a-f]{64}", evidence[k]) for k in ("calendar_sha256", "recovery_sha256")),
+            "Missing qualification references")
+    result = {"schema_version": 2, "runtime": scope["runtime_commit"], "technical_decision": decision,
+              "qualified_gates": list(GATES), "gate_sources_sha256": fingerprint(evidence["gate_sources"]),
+              "calendar_sha256": evidence["calendar_sha256"], "recovery_sha256": evidence["recovery_sha256"],
+              "retained_release_ids": sorted(registry["retained_release_ids"]),
               "proposal_sha256": fingerprint(proposal), "source": policy.source["target_release_id"],
               "target": policy.target["target_release_id"], "bundle_sha256": policy.target["bundle_sha256"],
               "current_revision": policy.revision, "proposed_revision": proposal["control"]["revision"],

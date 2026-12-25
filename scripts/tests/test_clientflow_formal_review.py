@@ -113,9 +113,11 @@ def test_workflow_uses_exact_read_only_main_and_separates_download():
     steps = job["steps"]
     assert tuple(s["name"] for s in steps[1:]) == formal.STEPS
     assert steps[0]["with"]["persist-credentials"] is False
-    assert steps[2]["env"]["GH_TOKEN"] and "env" not in steps[3]
-    assert steps[3]["run"].endswith("--replay")
-    assert steps[4]["with"]["path"].endswith("/approved-direct.json")
+    assert steps[2]["env"]["GH_TOKEN"] and "env" not in steps[4]
+    assert steps[3]["with"]["python-version"] == "3.13.16"
+    assert "--require-hashes -r backend/requirements.lock.txt" in steps[4]["run"]
+    assert steps[4]["run"].endswith("--replay")
+    assert steps[5]["with"]["path"].endswith("/approved-direct.json")
 
 
 def api(binding):
@@ -217,7 +219,9 @@ def test_one_live_source_never_certifies_an_entire_fleet(case, size):
                             evidence="durable_installation", online=False)
     r = formal.assess(**case)
     assert r["closed_review_ready"] and not r["promotion_authorized"]
-    assert r["authenticated_update_count"] == 1 and r["offline_count"] == size-1
+    assert r["authenticated_update_count"] == r["live_recovery_count"] == 1 and r["offline_count"] == size-1
+    assert r["isolated_authenticated_update_count"] == r["isolated_authenticated_recovery_count"] == len(r["paths"])
+    assert all(row["isolated_authenticated_update"] and row["isolated_authenticated_recovery"] for row in r["paths"])
     assert len(r["missing_authenticated_sources"]) == len(case["matrix"]["source_ids"])-1
     assert not r["direct_forward_certified"] and not r["ordinary_distribution_authorized"]
     assert r["ordinary_distribution_blockers"]
@@ -302,7 +306,9 @@ def inputs(case, monkeypatch):
         cutover_enabled=False), p)
     identity = {"scope": {"runtime_commit": RUNTIME, "client_id": 7, "fleet_sha256": fingerprint([7]),
                           "registry_sha256": fingerprint(r), "security_sha256": case["matrix"]["security_sha256"]},
-                "compatibility": case["matrix"], "evidence": {"source_ci_sha256": "a"*64}, "runtime_ci_sha256": "c"*64}
+                "compatibility": case["matrix"], "evidence": {"source_ci_sha256": "a"*64,
+                    "gate_sources": dict.fromkeys(acceptance.GATES, "test"), "calendar_sha256": "2"*64,
+                    "recovery_sha256": "3"*64}, "runtime_ci_sha256": "c"*64}
     return dict(policy=p, registry=r, identity=identity, decision="d"*64, proposal=proposal, replay=case["replay"],
                 report={"checks": [dict(check="authenticated_recovery", proofs=[restored])]}, now=NOW)
 
@@ -415,3 +421,205 @@ def test_atomic_operator_audit_on_disposable_postgres(inputs, monkeypatch, tmp_p
     finally:
         os.close(fd)
         engine.dispose()
+
+
+@pytest.mark.parametrize("fault", ["wrong_source", "wrong_key", "early_success", "altered_tar", None])
+def test_two_authenticated_transfers_and_proofs(case, tmp_path, fault):
+    import hashlib
+    from scripts.clientflow_isolated_authority import authority, EVENTS
+    from scripts.clientflow_isolated_client import Client
+    from clientflow_release.update_auth import generate_update_key
+    from clientflow_release.updater_transport import UpdaterTransportError
+
+    source = case["policy"].source
+    payload = b"small transfer fixture"
+    target = dict(case["policy"].target, bundle_sha256=hashlib.sha256(payload).hexdigest(),
+                  bundle_size=len(payload))
+    final = tmp_path / "approved.tar"
+    final.write_bytes(payload)
+    with authority(tmp_path, source, target, final) as (exchange, settings):
+        config = dict(settings=settings, target=target, operations=exchange.operations, binding=dict(exchange.binding))
+        client = Client(config, ROOT / "client/release/lib")
+        if fault == "altered_tar":
+            final.write_bytes(b"x" * len(payload))
+            with pytest.raises(RuntimeError, match="Authenticated download mismatch"):
+                client.download(0)
+        else:
+            assert Path(client.download(0)).read_bytes() == payload
+            if fault == "wrong_source":
+                client.binding["source"] = target["target_release_id"]
+            if fault == "wrong_key":
+                generate_update_key(Path(settings["private_key"]))
+            if fault:
+                with pytest.raises(UpdaterTransportError):
+                    client.report("succeeded" if fault == "early_success" else "staged")
+            else:
+                for index, event in enumerate(EVENTS):
+                    if index == 4:
+                        assert Path(client.download(1)).read_bytes() == payload
+                    client.report(event)
+                proof = exchange.evidence()
+                assert proof["authenticated_downloads"] == 2 and len(exchange.events) == 7
+                assert len(set(exchange.operations)) == 2
+                assert settings["credential_id"] not in json.dumps(proof)
+                return
+        with pytest.raises(ValueError, match="Incomplete isolated"):
+            exchange.evidence()
+
+
+@pytest.mark.parametrize("value", ['null', '{}', '[]', '{"review_sha256":1,"review_sha256":2}', 'x'*1025])
+def test_malformed_git_selection_fails_closed(value, tmp_path, monkeypatch):
+    from service1 import clientflow_closed_selection as closed
+    path = tmp_path / "selection.json"
+    monkeypatch.setattr(closed, "FILE", path)
+    assert closed.selection() is None
+    path.write_text(value)
+    with pytest.raises(ValueError):
+        closed.selection()
+
+
+@pytest.mark.parametrize("args", [["--authorize-closed-promotion"], ["--formal-review", "--confirm-closed-promotion"],
+    ["--authorize-closed-promotion", "--expected-review-sha256", "a"*64, "--expected-revision", "24",
+     "--expected-proposal-sha256", "b"*64], ["--record-closed-review", "--confirm-closed-promotion"]])
+def test_authority_cannot_be_inferred(args, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["review", *args])
+    with pytest.raises(ValueError):
+        cli.main()
+
+
+def test_closed_commit_is_atomic_and_recoverable(inputs, monkeypatch, tmp_path):
+    from sqlalchemy.schema import CreateTable
+    from scripts import clientflow_closed_promotion as promotion
+    from scripts import audit_clientflow_managed_retention as inventory
+    from service1 import clientflow_closed_selection as closed
+    from service1 import clientflow_managed_rollout as managed
+    from service1.clientflow_closed_correction_transaction import _control_row
+    from service1.clientflow_release_admin_models import ClientFlowReleaseControl as Control
+
+    url = make_url(os.environ.get("DATABASE_URL", "sqlite://"))
+    if (url.get_backend_name() != "postgresql" or url.host not in ("localhost", "127.0.0.1")
+            or url.database != "planiq_ci" or url.query):
+        pytest.skip("Only runs against disposable local planiq_ci")
+    p = inputs["policy"]
+    inputs["replay"]["expires_at"] = (NOW + timedelta(hours=1)).isoformat()
+    identity = inputs["identity"]
+    identity["proposal_sha256"] = fingerprint(inputs["proposal"])
+    inputs["decision"] = fingerprint(identity)
+    result = formal.review(None, **inputs)
+    label, proposal = result["review_sha256"], result["proposal_sha256"]
+    expected = dict(expected_review=label, expected_revision=p.revision+1)
+    change = formal.prepare_closed_change(result, **expected)
+    before, after = change["prior_control"], change["control"]
+    engine = create_engine(url, pool_size=1, max_overflow=0)
+    monkeypatch.setattr(closed, "FILE", tmp_path / "selection.json")
+    try:
+        with engine.begin() as conn:
+            for model in (AuditLog, Control, managed.Client):
+                ddl = str(CreateTable(model.__table__, include_foreign_key_constraints=[]).compile(dialect=conn.dialect))
+                conn.execute(text(ddl.replace("CREATE TABLE", "CREATE TEMP TABLE", 1)))
+            conn.execute(Control.__table__.insert().values(id=1, **before, updated_at=NOW.replace(tzinfo=None)))
+        with Session(engine) as db, db.begin():
+            db.add(managed.Client(id=7, name="qualification", status="approved"))
+            initial = formal.record_closed_review(db, result, **expected)
+            with pytest.raises(ValueError, match="Prior exact"):
+                promotion.authorize(db, result, initial, proposal, now=NOW)
+        with Session(engine) as db, db.begin():
+            reviewed = formal.record_closed_review(db, result, **expected)
+            for digest, at in (("9"*64, NOW), (proposal, NOW+timedelta(days=1))):
+                with pytest.raises(ValueError, match="Prior exact"):
+                    promotion.authorize(db, result, reviewed, digest, now=at)
+            answer = promotion.authorize(db, result, reviewed, proposal, now=NOW)
+            assert promotion.authorize(db, result, reviewed, proposal, now=NOW) == answer
+            assert _control_row(db.connection()) == before
+        selected = answer["selection"]
+        closed.FILE.write_text(json.dumps(selected))
+        monkeypatch.setattr(managed, "require_managed_interlocks", lambda: None)
+        monkeypatch.setattr(managed, "require_quiescent_release_authority", lambda *a, **k: None)
+        monkeypatch.setattr(worker, "_identity", lambda *a: identity["scope"])
+        monkeypatch.setattr(acceptance, "require_no_human_decision", lambda *a: None)
+        observed = dict(release_id=p.target["target_release_id"], online=False, evidence="durable_installation")
+        monkeypatch.setattr(inventory, "installed_observation", lambda *a, **k: observed)
+        original = SimpleNamespace(is_critical=True, actor_user_id=None, status="success",
+            details=dict(identity=identity, identity_sha256=fingerprint(identity), gate_count=33,
+                decision="technical_acceptance", promotion_authorized=False, deployment_authorized=False,
+                human_attestation_created=False))
+        monkeypatch.setattr(acceptance, "previous", lambda *a: original)
+        with Session(engine) as db, db.begin(), pytest.raises(ValueError):
+            promotion.apply_locked(db, selected, now=NOW)
+        monkeypatch.setattr(managed, "load_catalog", lambda: answer["catalog"])
+        with Session(engine) as db, db.begin():
+            for key in selected:
+                with pytest.raises(ValueError):
+                    promotion.apply_locked(db, dict(selected, **{key: "0"*64}), now=NOW)
+            with pytest.raises(ValueError, match="stale"):
+                promotion.apply_locked(db, selected, now=NOW+timedelta(days=1))
+            original.details["gate_count"] = 32
+            with pytest.raises(ValueError, match="Technical"):
+                promotion.apply_locked(db, selected, now=NOW)
+            original.details["gate_count"] = 33
+            observed["release_id"] = p.source["target_release_id"]
+            with pytest.raises(ValueError, match="Fleet"):
+                promotion.apply_locked(db, selected, now=NOW)
+            observed["release_id"] = p.target["target_release_id"]
+        with pytest.raises(RuntimeError, match="lost peer"):
+            with engine.begin() as conn:
+                with Session(bind=conn, join_transaction_mode="rollback_only") as db:
+                    proof = promotion.apply_locked(db, selected, now=NOW)
+                    db.commit()
+                assert _control_row(conn) == after
+                raise RuntimeError("lost peer")
+        with Session(engine) as db, db.begin():
+            assert _control_row(db.connection()) == before
+            assert closed.event(db, p, closed.COMPLETION, label) is None
+            assert promotion.apply_locked(db, closed.selection(), now=NOW) == proof
+        with Session(engine) as db, db.begin():
+            assert promotion.apply_locked(db, selected, now=NOW+timedelta(days=2)) == proof
+            assert _control_row(db.connection()) == after
+            assert closed.require_observed_control(db, p).revision == p.revision+1
+            with pytest.raises(ValueError):
+                managed.require_control_binding(db, p)
+            assert len(db.exec(select(AuditLog)).all()) == 3
+            db.execute(text("DELETE FROM audit_logs WHERE action=:action"), {"action": closed.COMPLETION})
+            with pytest.raises(ValueError, match="Missing matching completion"):
+                promotion.apply_locked(db, selected, now=NOW)
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize("gate", acceptance.GATES)
+def test_missing_gate_reference_cannot_enter_review(inputs, gate):
+    del inputs["identity"]["evidence"]["gate_sources"][gate]
+    with pytest.raises(ValueError, match="qualification references"):
+        formal.review(None, **inputs)
+
+
+def test_runtime_probe_observes_process_and_identity(tmp_path):
+    from scripts.clientflow_isolated_client import runtime_health
+    root = tmp_path / "layout"
+    release = root / "releases" / "approved"
+    package = release / "release/lib/clientflow_release"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (package / "transaction.py").write_text(
+        "from pathlib import Path\nclass Layout:\n"
+        "    def __init__(self, path): self.root, self.releases = path, path / 'releases'\n"
+        "def _health_check(layout, rid, timeout):\n"
+        "    if not (layout.releases / rid / 'ready').exists(): raise ValueError('not ready')\n")
+    (release / "ready").touch()
+    import venv
+    venv.EnvBuilder(with_pip=False).create(release / "runtime")
+    site, = (release / "runtime/lib").glob("python*/site-packages")
+    (site / "clientflow_runtime.py").write_text("__version__ = '1.0'\n")
+    metadata = site / "clientflow_runtime-1.0.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text("Name: clientflow-runtime\nVersion: 1.0\n")
+    layout = SimpleNamespace(root=root, active=root / "active")
+    layout.active.symlink_to(release)
+    assert runtime_health(layout, "approved", "1.0", False)
+    assert runtime_health(layout, "approved", "1.0", True) is False
+    for rid, version in (("substitute", "1.0"), ("approved", "2.0")):
+        with pytest.raises(RuntimeError, match="runtime probe"):
+            runtime_health(layout, rid, version, False)
+    (release / "ready").unlink()
+    with pytest.raises(RuntimeError, match="runtime probe"):
+        runtime_health(layout, "approved", "1.0", True)

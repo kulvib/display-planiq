@@ -57,7 +57,8 @@ def resolve(session, client_id, *, execution=False):
             managed.require(qualification_clients(session,policy,{client_id}) == {client_id},
                             "Functional qualification requires the exact reviewed exercise")
     machine.bound_order(session, original)
-    managed.require_control_binding(session, policy)
+    from .clientflow_closed_selection import require_observed_control
+    require_observed_control(session, policy)
     managed.require_transition_security(policy)
     managed.require_managed_interlocks()
     managed.require(os.environ.get("CLIENTFLOW_QUALIFICATION_ENABLED", "0") == "0",

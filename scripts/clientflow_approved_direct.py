@@ -57,7 +57,7 @@ def scope():
                 and rid not in security["revoked_release_ids"]
                 and snap["target_release_sequence"] >= security["minimum_safe_release_sequence"],
                 "Unsupported or revoked archive")
-    binding = {"registry_sha256": fingerprint(registry), "security_sha256": fingerprint(security),
+    binding = {"protocol": "isolated-dpop-runtime-v2", "registry_sha256": fingerprint(registry), "security_sha256": fingerprint(security),
                "review_sha256": entry["evidence_sha256"], "revision": active["revision"],
                "target": rows[-1]["snapshot"], "sources": sources}
     return rows, refs, binding
@@ -98,6 +98,7 @@ def expected_pair(source, target):
 def exercise(archive, final, source, target):
     # The historic program also rejects an incorrect digest and activation
     # authority, checks high-water after recovery, and re-stages the same TAR.
+    from scripts.clientflow_isolated_authority import authority
     with (tempfile.TemporaryDirectory(prefix="cf-", dir="/tmp") as workdir,
           tempfile.TemporaryDirectory(prefix="", dir="/tmp") as layout):
         work = Path(workdir)
@@ -117,19 +118,28 @@ def exercise(archive, final, source, target):
                 expected_root=manifest["payload"]["root"])
             payload.assert_unchanged()
         historical.prepare_runtime(root, manifest)
-        result = subprocess.run([str(root / "runtime/bin/python"), "-I", "-B", "-c",
-            historical.STAGING_CODE, str(root / "release/lib"), str(archive), "", str(final),
-            layout, json.dumps(source), json.dumps(contract)], cwd=work, timeout=900,
-            env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
-                 "PIP_CONFIG_FILE": os.devnull,
-                 "PIP_NO_INDEX": "1"}, capture_output=True, text=True, check=False)
+        with authority(work, source, target, final) as (exchange, settings):
+            contract["isolated"] = dict(helper=str(ROOT / "scripts/clientflow_isolated_client.py"),
+                target=target, operations=exchange.operations, binding=exchange.binding, settings=settings)
+            result = subprocess.run([str(root / "runtime/bin/python"), "-I", "-B", "-c",
+                historical.STAGING_CODE, str(root / "release/lib"), str(archive), "", str(final),
+                layout, json.dumps(source), json.dumps(contract)], cwd=work, timeout=900,
+                env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
+                     "PIP_CONFIG_FILE": os.devnull,
+                     "PIP_NO_INDEX": "1"}, capture_output=True, text=True, check=False)
         require(result.returncode == 0, "Historical approved transaction failed")
         marker = "HISTORICAL_STAGING_EVIDENCE="
         lines = [s[len(marker):] for s in result.stdout.splitlines() if s.startswith(marker)]
         require(len(lines) == 1 and fingerprint(json.loads(lines[0])) ==
                 fingerprint(expected_pair(source, target)), "Approved transaction proof differs")
+        marker = "ISOLATED_RUNTIME_PROBES="
+        probes = [json.loads(s[len(marker):]) for s in result.stdout.splitlines() if s.startswith(marker)]
+        expected = [{"release": item["target_release_id"], "healthy": healthy}
+                    for item, healthy in ((target, False), (source, True), (target, True))]
+        require(fingerprint(probes) == fingerprint([expected]), "Active process health history differs")
         return {"source": source, "approved_bundle_sha256": target["bundle_sha256"],
-                "historical_transaction": json.loads(lines[0])}
+                "historical_transaction": json.loads(lines[0]), "authenticated": exchange.evidence(),
+                "runtime_probes": probes[0]}
 
 
 def replay(directory, rows, refs, binding):
@@ -156,7 +166,10 @@ def replay(directory, rows, refs, binding):
     verify_file(final, rows[-1], refs[target["target_release_id"]])
     require(not failures and [p["source"]["target_release_id"] for p in pairs] == binding["sources"],
             "Missing approved transaction")
-    return {"schema_version": 1, "binding": binding, "pairs": pairs, "host_health_is_simulated": True,
+    require(len({p["authenticated"]["credential_sha256"] for p in pairs}) == len(pairs)
+            and len({p["authenticated"]["journal_sha256"] for p in pairs}) == len(pairs),
+            "Repeated archive evidence")
+    return {"schema_version": 2, "isolated_authenticated_count": len(pairs), "binding": binding, "pairs": pairs, "host_health_is_simulated": True,
             "direct_forward_certified": False, "promotion_authorized": False, "deployment_authorized": False}
 
 
@@ -176,6 +189,9 @@ def main():
         return
     require(not os.environ.get("GITHUB_TOKEN") and not os.environ.get("GH_TOKEN"),
             "Historical execution cannot use GitHub credentials")
+    import secrets
+    os.environ.update(SECRET_KEY=secrets.token_urlsafe(48), DATABASE_URL="sqlite://",
+                      ENVIRONMENT="development", HLS_BASE_DIR=str(temp / "isolated-hls"))
     report = replay(directory, rows, refs, binding)
     report.update(runtime_commit=sha, run_id=int(os.environ["GITHUB_RUN_ID"]),
                   run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]))
