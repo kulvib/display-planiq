@@ -133,3 +133,46 @@ def test_candidate_rotation_preserves_bridge_and_recovery_without_grants():
         proposal[k] for k in ("rollback_authorized", "deletion_authorized", "publication_authorized")
     )
     assert set(proposal["candidate_pair_fingerprints"]) == {"server", "local"}
+
+
+def test_disposable_server_chain_is_strict_and_bound_to_one_hostname(tmp_path):
+    import ssl
+    import socket
+    import threading
+    import subprocess
+
+    ca = tmp_path / "test.crt"
+    customer.certificates(tmp_path, ca)
+    assert not (tmp_path / "ca.key").exists()
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(tmp_path / "tls.crt", tmp_path / "tls.key")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        sock.settimeout(8)
+
+        def peer():
+            conn, _ = sock.accept()
+            with server.wrap_socket(conn, server_side=True) as tls:
+                tls.sendall(b"ok")
+
+        thread = threading.Thread(target=peer, daemon=True)
+        thread.start()
+        client = ssl.create_default_context(cafile=str(ca))
+        client.verify_flags |= ssl.VERIFY_X509_STRICT
+        with socket.create_connection(sock.getsockname(), timeout=8) as raw:
+            with client.wrap_socket(raw, server_hostname=customer.HOST) as tls:
+                assert tls.recv(2) == b"ok"
+        thread.join(timeout=8)
+        assert not thread.is_alive()
+    with pytest.raises(subprocess.CalledProcessError):
+        customer.command(
+            "openssl",
+            "verify",
+            "-x509_strict",
+            "-verify_hostname",
+            "different.invalid",
+            "-CAfile",
+            str(ca),
+            str(tmp_path / "tls.crt"),
+        )

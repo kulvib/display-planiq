@@ -87,6 +87,87 @@ def repository(seed, digest):
     command("apt-get", "update", timeout=120)
 
 
+def certificates(private, ca):
+    require(
+        not ca.exists() and not (private / "ca.key").exists() and private.stat().st_mode & 0o077 == 0,
+        "Private fixture required",
+    )
+    ca.parent.mkdir(parents=True, exist_ok=True)
+    command(
+        "openssl",
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-days",
+        "1",
+        "-subj",
+        "/CN=Disposable offline CA",
+        "-addext",
+        "basicConstraints=critical,CA:TRUE,pathlen:0",
+        "-addext",
+        "keyUsage=critical,keyCertSign,cRLSign",
+        "-addext",
+        "subjectKeyIdentifier=hash",
+        "-keyout",
+        str(private / "ca.key"),
+        "-out",
+        str(ca),
+    )
+    ca.chmod(0o644)
+    command(
+        "openssl",
+        "req",
+        "-new",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-subj",
+        "/CN=" + HOST,
+        "-keyout",
+        str(private / "tls.key"),
+        "-out",
+        str(private / "tls.csr"),
+    )
+    (private / "extensions").write_text(
+        "subjectAltName=DNS:" + HOST + "\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\n"
+        "keyUsage=critical,digitalSignature,keyEncipherment\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n"
+    )
+    command(
+        "openssl",
+        "x509",
+        "-req",
+        "-in",
+        str(private / "tls.csr"),
+        "-CA",
+        str(ca),
+        "-CAkey",
+        str(private / "ca.key"),
+        "-set_serial",
+        "1",
+        "-extfile",
+        str(private / "extensions"),
+        "-days",
+        "1",
+        "-out",
+        str(private / "tls.crt"),
+    )
+    (private / "ca.key").unlink()
+    command(
+        "openssl",
+        "verify",
+        "-x509_strict",
+        "-purpose",
+        "sslserver",
+        "-verify_hostname",
+        HOST,
+        "-CAfile",
+        str(ca),
+        str(private / "tls.crt"),
+    )
+
+
 def setup_api(req):
     mark("api_setup")
     with Path("/etc/hosts").open("a") as out:
@@ -112,65 +193,19 @@ def setup_api(req):
     (DATA / "environment.json").write_text(json.dumps(keys))
     mark("api_tls")
     ca = Path("/usr/local/share/ca-certificates/cf-lab.crt")
-    ca.parent.mkdir(parents=True, exist_ok=True)
-    command(
-        "openssl",
-        "req",
-        "-x509",
-        "-newkey",
-        "rsa:2048",
-        "-nodes",
-        "-days",
-        "1",
-        "-subj",
-        "/CN=Disposable offline CA",
-        "-addext",
-        "basicConstraints=critical,CA:TRUE",
-        "-keyout",
-        str(DATA / "ca.key"),
-        "-out",
-        str(ca),
-    )
-    ca.chmod(0o644)
-    command(
-        "openssl",
-        "req",
-        "-new",
-        "-newkey",
-        "rsa:2048",
-        "-nodes",
-        "-subj",
-        "/CN=" + HOST,
-        "-keyout",
-        str(DATA / "tls.key"),
-        "-out",
-        str(DATA / "tls.csr"),
-    )
-    (DATA / "extensions").write_text(
-        "subjectAltName=DNS:" + HOST + "\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\n"
-    )
-    command(
-        "openssl",
-        "x509",
-        "-req",
-        "-in",
-        str(DATA / "tls.csr"),
-        "-CA",
-        str(ca),
-        "-CAkey",
-        str(DATA / "ca.key"),
-        "-set_serial",
-        "1",
-        "-extfile",
-        str(DATA / "extensions"),
-        "-days",
-        "1",
-        "-out",
-        str(DATA / "tls.crt"),
-    )
-    (DATA / "ca.key").unlink()
+    certificates(DATA, ca)
     mark("api_ca")
     command("update-ca-certificates", timeout=90)
+    command(
+        "openssl",
+        "verify",
+        "-x509_strict",
+        "-purpose",
+        "sslserver",
+        "-verify_hostname",
+        HOST,
+        str(DATA / "tls.crt"),
+    )
     for path in [DATA, *DATA.iterdir()]:
         shutil.chown(path, user="cflabapi", group="cflabapi")
     (ROOT / "candidate.json").write_text(json.dumps(req["edge"]["target"]))
@@ -225,7 +260,15 @@ def wait_for(predicate, timeout):
         try:
             if predicate():
                 return
-        except (FileNotFoundError, ConnectionError, urllib.error.URLError):
+        except urllib.error.URLError as error:
+            import ssl
+
+            if isinstance(error.reason, ssl.SSLCertVerificationError):
+                mark("tls_verify_" + str(error.reason.verify_code))
+                raise
+            if time.monotonic() + 3 >= end:
+                mark("network_" + type(error.reason).__name__)
+        except (FileNotFoundError, ConnectionError):
             pass
         time.sleep(2)
     raise TimeoutError("Customer phase expired")
