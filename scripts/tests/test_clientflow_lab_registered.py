@@ -346,3 +346,11 @@ def test_remote_desktop_blocking_start_is_single_use_and_bound_to_boot(tmp_path)
     with pytest.raises(ValueError):
         gate.accept(path, token, report)
     assert LegacyStatus([plan.target], release).issue(credential) is None
+
+
+def test_registered_desktops_do_not_compete_for_the_same_cores(tmp_path):
+    assert lab.batch_width(True, tmp_path, registered_desktop=True) == 1
+    for protocol, cores in [(lab.registered.PROTOCOL, "4"), (lab.PROTOCOL, "2")]:
+        args = lab.command(tmp_path, dict(uuid=str(uuid.uuid4()), protocol=protocol))
+        assert args[args.index("-smp") + 1] == cores
+        assert args[args.index("-nic") + 1] == "none"

@@ -272,6 +272,18 @@ def failure_details(unit):
     log = command("journalctl", "--boot", "--no-pager", "-o", "cat", "-n", "50", "-u", unit)
     for reason in re.findall(r"\b([A-Za-z]+Error|CLIENTFLOW_PLATFORM_PREPARE_FAILED)\b", log)[-3:]:
         mark("unit_" + reason[:40])
+    for frame in (
+        "_capture_lifecycle_call",
+        "_close_mutter_if_idle",
+        "read_message",
+        "report_status",
+        "access_token",
+        "_channel",
+        "json_request",
+        "_raw_request",
+    ):
+        if "in " + frame + "\n" in log:
+            mark("frame_" + frame)
     for name in ("ExecMainStatus", "NRestarts"):
         value = command("systemctl", "show", unit, "-p", name, "--value").strip()
         if value.isdecimal():

@@ -258,6 +258,10 @@ def command(work, req):
         req["uuid"],
         medium="cf-seed",
     )
+    if req.get("protocol") == registered.PROTOCOL:
+        # A registered desktop owns this runner while it boots. Do not
+        # oversubscribe GNOME, dpkg, the six agents and the capture helper.
+        cmd[cmd.index("-smp") + 1] = "4"
     cmd[cmd.index("-serial") + 1] = "file:" + str(work / "console")
     return cmd + [
         "-drive",
@@ -618,7 +622,9 @@ def run_guest(directory, req, sid, seen, *, pr_bundle=None):
             raise
 
 
-def batch_width(started, directory):
+def batch_width(started, directory, *, registered_desktop=False):
+    if registered_desktop:
+        return 1
     if not started or shutil.disk_usage(directory).free <= 30 * 1024**3:
         return 1
     memory = Path("/proc/meminfo")
@@ -673,12 +679,11 @@ def replay(directory, lane):
         vm.unchanged(info, kit)
         return case
 
-    # Start conservatively. Only overlap two independent 2-vCPU guests after
-    # a full case has returned and both RAM and scratch are still available.
+    # Only the unprivileged 2-vCPU replay may share a runner.
     pending = list(selected)
     with ThreadPoolExecutor(max_workers=2) as pool:
         while pending:
-            width = batch_width(bool(seen), directory)
+            width = batch_width(bool(seen), directory, registered_desktop=desktop is not None)
             batch, pending = pending[:width], pending[width:]
             for case in pool.map(one, batch):
                 require(
