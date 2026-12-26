@@ -166,6 +166,12 @@ def revalidate(evidence, audit_id, head):
     return plan
 
 
+class ProposalWriteError(ValueError):
+    def __init__(self, status):
+        super().__init__("GitHub proposal write failed")
+        self.status = status
+
+
 def api_write(path, data):
     result = subprocess.run(["gh", "api", "--method", "POST",
                              f"repos/{continuation.REPO}/{path}", "--input", "-"],
@@ -176,7 +182,7 @@ def api_write(path, data):
         statuses = set(re.findall(r"\(HTTP ([1-5][0-9]{2})\)", result.stderr or ""))
         status = next(iter(statuses)) if len(statuses) == 1 else "unknown"
         print("CENTRAL_REVIEW_GITHUB_HTTP_STATUS=" + status, flush=True)
-        raise ValueError("GitHub proposal write failed")
+        raise ProposalWriteError(status)
     return json.loads(result.stdout)
 
 
@@ -302,13 +308,37 @@ def publish(evidence, plan, head):
     if pr is None:
         require(continuation.main_head() == head, "Main advanced before PR creation")
         proposal_stage("proposal_pr_create")
-        pr = api_write("pulls", {"title": f"Review closed ClientFlow successor {sequence}",
-            "head": branch, "base": "main", "body": "Generated from exact canonical archive evidence and fresh OIDC-authenticated Render observation. Closed registry only; no deployment or promotion authority. Require applicable green CI and human review before merge. No automatic merge.",
-            "draft": False})
+        request = {"title": f"Review closed ClientFlow successor {sequence}",
+                   "head": branch, "base": "main", "draft": False,
+                   "body": "Generated from canonical archive evidence and a fresh authenticated Render observation. "
+                           "Closed registry only. No deployment or promotion authority. "
+                           "Require green CI and human review before merge. No automatic merge."}
+        try:
+            created_pr = api_write("pulls", request)
+        except ProposalWriteError as exc:
+            if exc.status not in {"403", "422"}:
+                raise
+            # A competing actor may have opened the exact PR. Do not retry
+            # POST, change credentials, widen permissions or rewrite the ref.
+            proposal_stage("proposal_pr_recheck")
+            require(continuation.main_head() == head, "Main advanced during PR creation")
+            current = continuation.api("git/ref/heads/" + branch)
+            require(current.get("object", {}).get("sha") == proposed_commit
+                    and validate_existing_proposal(current, branch, head, proposed_tree) == proposed_commit,
+                    "Proposal changed during PR creation")
+            pr = find_existing_pr(branch, proposed_commit, head)
+            if pr is None:
+                print("SUCCESSOR_REGISTRY_PR=REQUIRED", flush=True)
+                print(f"::error::Open the verified branch {branch} at {proposed_commit} "
+                      f"against main at {head} after checking for an existing PR. "
+                      "Do not replace the commit or merge without green CI.", flush=True)
+                raise
+        else:
+            pr = find_existing_pr(branch, proposed_commit, head)
+            require(pr is not None and type(created_pr.get("number")) is int
+                    and pr["number"] == created_pr["number"], "Created PR binding differs")
     proposal_stage("proposal_pr_binding")
-    require(pr.get("head", {}).get("sha") == proposed_commit
-            and pr.get("base", {}).get("sha") == head and type(pr.get("number")) is int,
-            "Created PR binding differs")
+    require(continuation.main_head() == head, "Main advanced after proposal")
     print("SUCCESSOR_REGISTRY_PR=" + str(pr["number"]))
 
 

@@ -7,13 +7,16 @@ these observations into that protocol or use them to approve a field client.
 from __future__ import annotations
 
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -91,7 +94,10 @@ systemctl enable --now cf-archive-proof.service
 
 
 def sources(plan, lane):
-    require(type(lane) is int and 0 <= lane < LANES and len(plan.sources) == 22, "Wrong lane or review")
+    expected = {1273: 22, 1274: 23}.get(plan.target["target_release_sequence"])
+    require(type(lane) is int and 0 <= lane < LANES and len(plan.sources) == expected,
+            "Wrong lane or review")
+    vm.review_matrix(plan)
     ordered = sorted(plan.sources, key=lambda s: plan.sources[s]["target_release_sequence"])
     return ordered[lane::LANES]
 
@@ -249,7 +255,92 @@ def make_seed(work, req, kit, media, *, pr_bundle=None):
     )
 
 
-def command(work, req):
+# The first validated guest in a job is a stock control. The other guests
+# still boot independently from the pinned image with fresh overlays.
+# systemd consumes a volatile SMBIOS credential. The condition leaves the
+# normal command untouched in the initrd or with any non-loopback interface.
+WAIT_CONDITION = """[Service]
+ExecCondition=:/bin/sh -c 'set -- /sys/class/net/*; [ "$*" != /sys/class/net/lo ] || [ -e /etc/initrd-release ]'
+"""
+WAIT_CREDENTIAL = (
+    "type=11,value=io.systemd.credential.binary:"
+    "systemd.unit-dropin.systemd-networkd-wait-online.service="
+    + base64.b64encode(WAIT_CONDITION.encode()).decode("ascii")
+)
+
+
+def timing(console, req):
+    """Never use console data as proof, shell input or a dynamic unit."""
+    if not console.is_file() or console.stat().st_size > 4 * 1024**2:
+        return {}
+    raw = console.read_bytes()
+    prefix = b"CF_BOOT_MS " + fingerprint(req).encode() + b" "
+    rows = re.findall(
+        prefix + rb"(prepare|recovery|rebooted|verified_reboot) (\d{1,7}) (\d{1,7}) (\d{1,7}) ([01]) END",
+        raw,
+    )
+    samples = {}
+    if raw.count(b"CF_BOOT_MS ") != len(rows):
+        return {}
+    for phase, now, start, stop, failed in rows:
+        key = phase.decode()
+        now, start, stop = int(now), int(start), int(stop)
+        if key in samples or not (0 <= start <= now <= 1_800_000 and 0 <= stop <= now):
+            return {}
+        samples[key] = {"uptime": now, "start": start, "stop": stop, "failed": bool(int(failed))}
+    return samples
+
+
+def measured_wait(samples):
+    first = samples.get("prepare")
+    return bool(
+        first
+        and first["failed"]
+        and first["start"] > 0
+        and 115_000 <= first["stop"] - first["start"] <= 130_000
+        and 0 <= first["uptime"] - first["stop"] <= 30_000
+    )
+
+
+def control_key(req):
+    # A new empty directory per runner. Bind the control to both immutable
+    # inputs across the separate candidate and archive processes in that job.
+    return fingerprint([req["image_sha256"], req["kit_sha256"]]).encode()
+
+
+def offline_wait(directory, req):
+    if req["protocol"] not in (PROTOCOL, registered.PROTOCOL):
+        return False
+    marker = directory / "measured-wait"
+    try:
+        st = marker.lstat()
+        return (
+            stat.S_ISREG(st.st_mode)
+            and st.st_size == 64
+            and st.st_nlink == 1
+            and st.st_uid == os.geteuid()
+            and marker.read_bytes() == control_key(req)
+        )
+    except OSError:
+        return False
+
+
+def report_boot(directory, console, req, sid, optimized):
+    samples = timing(console, req)
+    print(
+        "LAB_BOOT_MS=" + json.dumps({"source": sid, "offline_condition": optimized, "samples": samples}),
+        flush=True,
+    )
+    if not optimized and measured_wait(samples):
+        try:
+            with (directory / "measured-wait").open("xb") as marker:
+                marker.write(control_key(req))
+        except OSError:
+            # Missing or conflicting control data must never block a stock boot.
+            pass
+
+
+def command(work, req, *, optimized=False):
     cmd = vm.command(
         work / "disk.qcow2",
         work / "seed.iso",
@@ -262,6 +353,13 @@ def command(work, req):
         # A registered desktop owns this runner while it boots. Do not
         # oversubscribe GNOME, dpkg, the six agents and the capture helper.
         cmd[cmd.index("-smp") + 1] = "4"
+    if optimized:
+        require(
+            req["protocol"] in (PROTOCOL, registered.PROTOCOL)
+            and cmd[cmd.index("-nic") + 1] == "none",
+            "Offline condition restricted to NIC-less archive guests",
+        )
+        cmd.extend(["-smbios", WAIT_CREDENTIAL])
     cmd[cmd.index("-serial") + 1] = "file:" + str(work / "console")
     return cmd + [
         "-drive",
@@ -372,8 +470,6 @@ def diagnostics(path):
         return
     with path.open("rb") as file:
         data = file.read(4 * 1024**2).decode(errors="replace")
-    import re
-
     markers = (
         "CF_CLOUD_INIT",
         "CF_SUPERVISOR",
@@ -584,9 +680,10 @@ def run_guest(directory, req, sid, seen, *, pr_bundle=None):
             check=True,
             timeout=30,
         )
+        optimized = offline_wait(directory, req)
         try:
             with subprocess.Popen(
-                command(work, req),
+                command(work, req, optimized=optimized),
                 env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
                 stdin=subprocess.DEVNULL,
             ) as proc:
@@ -616,7 +713,9 @@ def run_guest(directory, req, sid, seen, *, pr_bundle=None):
                     if proc.poll() is None:
                         proc.kill()
             proof = read_progress(work / "proof", req, complete=True)
-            return validate(proof, req, seen)
+            case = validate(proof, req, seen)
+            report_boot(directory, work / "console", req, sid, optimized)
+            return case
         except Exception:
             diagnostics(work / "console")
             raise

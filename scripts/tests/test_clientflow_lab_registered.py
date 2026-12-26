@@ -72,8 +72,9 @@ def test_complete_vs_substituted_service_paths():
         )
 
     result = run(cases)
-    assert result["registered_service_paths"] == 22 and result["registered_transitions"] == 26
-    assert result["service_checks"] == 980 and result["agent_checks"] == 420
+    counts = {1273: (22, 26, 980, 420), 1274: (23, 27, 1022, 438)}
+    assert (result["registered_service_paths"], result["registered_transitions"],
+            result["service_checks"], result["agent_checks"]) == counts[plan.target["target_release_sequence"]]
     assert all(not any(a[key] for key in lab.DENIALS) for a in cases)
     for attr in lab.registered.FIELDS:
         bad = deepcopy(cases)
@@ -179,7 +180,7 @@ def test_bridge_is_rechecked_against_locked_predecessor_after_loading_successor(
         protected_bridges(old)
 
 
-def test_closed_successor_rotation_rechecks_bridge_and_every_client(monkeypatch):
+def test_closed_successor_rotation_rechecks_bridge_and_every_client(monkeypatch, promoted_1273):
     """Synthetic successor only. Exercise the real prior registry and both planner boundaries."""
     from service1 import clientflow_distribution as distribution
     from service1 import clientflow_fleet_successor_planning as fleet

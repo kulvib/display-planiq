@@ -30,7 +30,7 @@ def request(plan, sid):
 def test_matrix_has_no_optional_or_duplicated_edges():
     plan = lab.matrix()
     groups = [lab.sources(plan, lane) for lane in range(lab.LANES)]
-    assert [len(g) for g in groups] == [6, 6, 5, 5]
+    assert [len(g) for g in groups] == {1273: [6, 6, 5, 5], 1274: [6, 6, 6, 5]}[plan.target["target_release_sequence"]]
     assert set(sum(groups, [])) == set(plan.sources)
     for group in groups:
         assert sum(lab.vm.preparation(plan, s) == lab.vm.ASSISTED for s in group) == 1
@@ -190,7 +190,7 @@ def test_only_latest_predecessor_carries_the_independent_clean_install():
     plan = lab.matrix()
     requests = [request(plan, sid) for sid in plan.sources]
     (req,) = [r for r in requests if "fresh_install_sha256" in guest.proof_fields(r)]
-    assert req["edge"]["source"]["target_release_sequence"] == 1272
+    assert req["edge"]["source"]["target_release_sequence"] == plan.target["target_release_sequence"] - 1
     data = dict(
         request_sha256=lab.fingerprint(req),
         boot=str(uuid.uuid4()),
@@ -215,9 +215,9 @@ def test_pr_candidate_reuses_every_archive_once_including_current_target():
     plan = lab.matrix()
     rows, _, _ = scope()
     groups = [preview.partition(plan, rows, lane) for lane in range(lab.LANES)]
-    assert [len(g) for g in groups] == [6, 6, 5, 6]
+    assert [len(g) for g in groups] == {1273: [6, 6, 5, 6], 1274: [6, 6, 6, 6]}[plan.target["target_release_sequence"]]
     assert sorted(row["snapshot"]["target_release_sequence"] for g in groups for row in g) == sorted(
-        set(range(1250, 1274)) - {1253}
+        set(range(1250, plan.target["target_release_sequence"] + 1)) - {1253}
     )
     for lane, group in enumerate(groups):
         media = set(lab.sources(plan, lane)) | {plan.target_id}
@@ -229,3 +229,114 @@ def test_pr_candidate_reuses_every_archive_once_including_current_target():
     ]:
         with pytest.raises(ValueError):
             preview.partition(plan, altered, 0)
+
+
+def test_timing_is_separate_from_evidence_and_scoped_to_same_image(tmp_path, monkeypatch, capsys):
+    plan = lab.matrix()
+    req = request(plan, lab.sources(plan, 0)[0])
+    console = tmp_path / "console"
+    assert not lab.offline_wait(tmp_path, req)
+    assert "-smbios" not in lab.command(tmp_path, req)
+    assert not lab.timing(console, req)
+    monkeypatch.setattr(guest.time, "clock_gettime_ns", lambda _: 135_000_000_000)
+
+    def fake_show(cmd, **kwargs):
+        assert cmd[:4] == ["systemctl", "show", "--all", "systemd-networkd-wait-online.service"]
+        assert kwargs["timeout"] == 3
+        return (
+            "ExecMainStartTimestampMonotonic=5000100\nExecMainExitTimestampMonotonic=125000200\n"
+            "Result=exit-code\nExecMainStatus=1\nHidden=never-export-this\n"
+        )
+
+    def serial(path, *args, **kwargs):
+        assert path == "/dev/ttyS0"
+        return console.open(*args, **kwargs)
+
+    monkeypatch.setattr(guest.subprocess, "check_output", fake_show)
+    monkeypatch.setattr(guest, "open", serial, raising=False)
+    guest.boot_metrics(req, "prepare")
+    assert b"never-export-this" not in console.read_bytes()
+    assert lab.measured_wait(lab.timing(console, req))
+    lab.report_boot(tmp_path, console, req, "control", False)
+    assert "never-export-this" not in capsys.readouterr().out
+    assert lab.offline_wait(tmp_path, req)
+    other = {**req, "protocol": lab.registered.PROTOCOL, "uuid": str(uuid.uuid4())}
+    assert lab.offline_wait(tmp_path, other)
+    assert not lab.offline_wait(tmp_path, {**req, "kit_sha256": "a" * 64})
+    assert not lab.offline_wait(tmp_path, {**req, "image_sha256": "b" * 64})
+    assert not lab.timing(console, other)
+    for protocol in (lab.domains.PROTOCOL, lab.customer.PROTOCOL, "unknown"):
+        excluded = {**req, "protocol": protocol}
+        assert not lab.offline_wait(tmp_path, excluded)
+        with pytest.raises(ValueError):
+            lab.command(tmp_path, excluded, optimized=True)
+    marker = tmp_path / "measured-wait"
+    marker.rename(tmp_path / "different")
+    marker.symlink_to(tmp_path / "different")
+    assert not lab.offline_wait(tmp_path, req)
+
+
+def test_missing_boot_data_keeps_stock_configuration(tmp_path, monkeypatch):
+    def offline(*args, **kwargs):
+        raise subprocess.TimeoutExpired("systemctl", 3)
+
+    monkeypatch.setattr(guest.subprocess, "check_output", offline)
+    guest.boot_metrics({}, "prepare")
+    assert not lab.measured_wait({})
+    sample = b"CF_BOOT_MS " + lab.fingerprint({}).encode() + b" prepare 135000 5000 125000 1 END"
+    console = tmp_path / "console"
+    for row in [
+        sample + sample,
+        sample + b" CF_BOOT_MS truncated",
+        sample.replace(b" 1 END", b" 0 END"),
+        sample.replace(b"prepare", b"rebooted"),
+        sample.replace(b"125000", b"90000"),
+        sample.replace(b" 5000 125000", b" 1000 134000"),
+        sample.replace(b"135000", b"100000"),
+        sample.replace(b"135000", b"180000"),
+        sample.replace(b"5000 125000", b"0 120000"),
+        b"no sample",
+    ]:
+        console.write_bytes(row)
+        assert not lab.measured_wait(lab.timing(console, {}))
+    console.write_bytes(sample)
+    lab.report_boot(tmp_path, console, {}, "optimized", True)
+    assert not (tmp_path / "measured-wait").exists()
+
+
+def test_only_loopback_wait_condition_is_volatile_and_keeps_real_reboot(tmp_path):
+    import base64
+    import shlex
+
+    req = {"uuid": str(uuid.uuid4()), "protocol": lab.registered.PROTOCOL}
+    stock = lab.command(tmp_path, req)
+    cmd = lab.command(tmp_path, req, optimized=True)
+    index = cmd.index("-smbios")
+    assert cmd[:index] + cmd[index + 2:] == stock
+    header = (
+        "type=11,value=io.systemd.credential.binary:"
+        "systemd.unit-dropin.systemd-networkd-wait-online.service="
+    )
+    value = cmd[index + 1]
+    assert value.startswith(header) and len(value.split("value=")[1]) < 255
+    dropin = base64.b64decode(value[len(header):], validate=True).decode()
+    assert dropin.startswith("[Service]\nExecCondition=:") and len(dropin.splitlines()) == 2
+    shell = shlex.split(dropin.split("ExecCondition=:", 1)[1])
+    assert shell[:2] == ["/bin/sh", "-c"]
+    networks = tmp_path / "net"
+    networks.mkdir()
+    shell[-1] = shell[-1].replace("/sys/class/net", str(networks)).replace(
+        "/etc/initrd-release", str(tmp_path / "initrd")
+    )
+
+    def condition():
+        return subprocess.run(shell, check=False).returncode
+
+    assert condition() == 0
+    (networks / "lo").touch()
+    assert condition() == 1
+    (tmp_path / "initrd").touch()
+    assert condition() == 0
+    (tmp_path / "initrd").unlink()
+    (networks / "eth0").touch()
+    assert condition() == 0

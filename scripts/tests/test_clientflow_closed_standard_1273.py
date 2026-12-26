@@ -17,7 +17,7 @@ from service1.clientflow_managed_release_registry import (
 from service1.clientflow_rotation_planning import fingerprint
 
 
-def test_exact_operator_pair_is_closed_and_not_order_authority():
+def test_exact_operator_pair_is_closed_and_not_order_authority(promoted_1273):
     registry, catalog = managed.load_registry(), managed.load_catalog()
     policy = managed.current_policy()
     selected = closed.selection()
@@ -48,8 +48,8 @@ def test_exact_operator_pair_is_closed_and_not_order_authority():
             closed_promotion_mode(registry, catalog, dict(after, **change))
 
 
-def test_shell_receives_single_proof_only_after_verified_binding(monkeypatch, capsys):
-    old, review, plan = fleet.scopes()[-1]
+def test_shell_receives_single_proof_only_after_verified_binding(monkeypatch, capsys, promoted_1273):
+    (old, review, plan), = [row for row in fleet.scopes() if row[1]["registry_draft"] == promoted_1273]
     mode = fleet.MODES[0]
     monkeypatch.setattr(startup, "ROOT", Path("/opt/display"))
     monkeypatch.setattr(startup, "MOUNT", SimpleNamespace(stat=lambda: SimpleNamespace(st_dev=-1)))
@@ -76,7 +76,7 @@ def test_shell_receives_single_proof_only_after_verified_binding(monkeypatch, ca
     assert commit.call_count == 2 and capsys.readouterr() == ("", "")
 
 
-def test_control_revision_advances_but_browser_stays_on_installed_order(monkeypatch):
+def test_control_revision_advances_but_browser_stays_on_installed_order(monkeypatch, promoted_1273):
     projected, _, kw = sample()
     p = managed.current_policy()
     target, version = p.target["target_release_id"], p.target["target_version"]

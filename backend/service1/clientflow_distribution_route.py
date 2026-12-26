@@ -116,10 +116,10 @@ def select_transition(plan, sid, installed, *, active, highest, staged, busy, pe
 def protected_bridges(current):
     """Use the locked predecessor even when the process has loaded the successor."""
     from .clientflow_distribution import compile_matrix
-    from .clientflow_distribution_seals import TARGET
+    from .clientflow_distribution_seals import REVIEWED_TARGETS
     from .clientflow_release_security_policy import read_release_security_policy
 
-    if current["active"]["target_release_id"] != TARGET:
+    if current["active"]["target_release_id"] not in REVIEWED_TARGETS:
         return set()
     # review_matrix binds both input fingerprints to the exact reviewed set.
     # retained_route() is for the running matrix and must not be used here.
