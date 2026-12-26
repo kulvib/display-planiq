@@ -15,11 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "backend"), str(ROOT / "client/release/lib")]
 
 from scripts.verify_clientflow_managed_archive import (  # noqa: E402
-    api, download, metadata, require, verify_download, REPOSITORY,
+    api, download, metadata, registered_metadata, require, verify_download,
 )
-from scripts.verify_clientflow_approved_release_asset import (  # noqa: E402
-    verify_historical_approval_run_provenance, verify_successful_main_run,
-)
+from scripts import clientflow_reviewed_archive_audits as historical
 from service1.clientflow_managed_release_registry import load_registry  # noqa: E402
 from service1.clientflow_rollback_archive_reference import load_reference  # noqa: E402
 
@@ -182,18 +180,8 @@ def historical_comparison(source_root, path, proof):
 
 def verify_provenance(get=api):
     head = require_reviewed_ancestry()
-    prefix = f"repos/{REPOSITORY}/actions/runs/"
-    require(verify_historical_approval_run_provenance(get(prefix + str(APPROVAL_RUN)),
-        repository=REPOSITORY, run_id=APPROVAL_RUN, source_sha=SOURCE,
-        publication_sha=head, repo=ROOT) == APPROVAL_SHA, "Approval dispatch identity changed")
-    for run_id, workflow, sha in (
-        (BUILD_RUN, "release-build.yml", SOURCE),
-        (ARCHIVE_RUN, "release-archive-approved.yml", ARCHIVE_SHA),
-    ):
-        verify_successful_main_run(get(prefix + str(run_id)), repository=REPOSITORY,
-            run_id=run_id, workflow_path=".github/workflows/" + workflow, expected_sha=sha)
-    git("merge-base", "--is-ancestor", APPROVAL_SHA, ARCHIVE_SHA)
-    return head
+    return historical.verify_runs(TARGET, head, get, git, source=SOURCE, approval=APPROVAL_SHA,
+        archive=ARCHIVE_SHA, build_run=BUILD_RUN, approval_run=APPROVAL_RUN, archive_run=ARCHIVE_RUN)
 
 
 def scope():
@@ -216,15 +204,17 @@ def scope():
 def observe(row, directory, refs, *, get=api, fetch=download):
     snap = row["snapshot"]
     rid = snap["target_release_id"]
-    kwargs = {"approval_workflow_sha": APPROVAL_SHA} if rid == RID else {}
-    before = metadata(row, get, **kwargs)
+    def read_metadata():
+        return (historical.historical_metadata(row, get, APPROVAL_SHA, metadata) if rid == RID
+                else registered_metadata(row, get))
+    before = read_metadata()
     if rid == RID:
         require(before == EXPECTED_METADATA, "New archive identity differs from observed exact release")
     path = directory / (rid + ".tar")
     fetch(before["asset_id"], path, snap["bundle_size"])
     result = {**before, **verify_download(path, row), "snapshot": snap,
               "downloaded_bytes_verified": True}
-    require(metadata(row, get, **kwargs) == before, "Archive metadata changed during download")
+    require(read_metadata() == before, "Archive metadata changed during download")
     if rid != RID:
         require(result == refs[rid], "Historical archive reference changed")
     return result
@@ -235,6 +225,7 @@ def download_inputs(directory):
     rows, refs = scope()
     directory.mkdir(mode=0o700, parents=False, exist_ok=False)
     evidence = [observe(row, directory, refs) for row in rows]
+    require(evidence[-1] == historical.receipt(TARGET)["target"], "Fresh target bytes differ from audit")
     with (directory / "references.json").open("x", encoding="utf-8") as handle:
         json.dump(evidence, handle, sort_keys=True)
     print("CORRECTED_1257_APPROVED_ARCHIVES_DOWNLOADED=PASS")
