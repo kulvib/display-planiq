@@ -24,7 +24,7 @@ from service1.clientflow_distribution import DIGEST
 from service1.clientflow_managed_release_registry import require
 from service1.clientflow_rotation_planning import fingerprint
 
-PROTOCOL = "clientflow-pr-domain-services-v2"
+PROTOCOL = "clientflow-pr-domain-services-v3"
 ROOT = Path("/opt/cf-lab")
 ETC = Path("/etc/clientflow")
 AGENTS = {
@@ -32,6 +32,7 @@ AGENTS = {
     for name in ("status", "display", "livestream", "remote_desktop", "terminal", "system")
 }
 FIELDS = {
+    "gui_sha256",
     "units_sha256",
     "enrollment_sha256",
     "identity_sha256",
@@ -304,6 +305,46 @@ def kiosk_runtime(user, phase):
     )
 
 
+def gui_binding(req):
+    return fingerprint(
+        dict(
+            edge=req["edge"],
+            media=req["graphics_sha256"],
+            client_id=424242,
+            size=[1920, 1080],
+            protocol=PROTOCOL,
+            request=fingerprint(req),
+        )
+    )
+
+
+def registered_gui(user, release, units, events, invocations):
+    mark("desktop_" + release.name.split("-")[-1])
+    account = pwd.getpwnam(user)
+    require(account.pw_uid >= 1000 and account.pw_gid > 0, "Invalid desktop account")
+    proc = subprocess.run(
+        ["/usr/bin/python3", "-IB", ROOT / "scripts/clientflow_lab_desktop.py"],
+        env=dict(PATH="/usr/bin:/bin", LANG="C.UTF-8", CF_LAB_RELEASE=release.name),
+        user=account.pw_uid,
+        group=account.pw_gid,
+        extra_groups=(),
+        cwd="/",
+        timeout=165,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode:
+        for line in re.findall(r'File "[^"]*/clientflow_lab_desktop.py", line ([0-9]+)', proc.stderr)[-5:]:
+            mark("gui_line_" + line)
+        proc.check_returncode()
+    require(
+        proc.stdout.splitlines().count("PR_GNOME_REGISTERED=" + release.name) == 1
+        and observe(units, events) == invocations,
+        "Unverified desktop or changed service",
+    )
+    return release.name
+
+
 def exercise(req, phase):
     from scripts import clientflow_lab_guest as guest
     from scripts import clientflow_distribution_guest as graph
@@ -344,6 +385,9 @@ def exercise(req, phase):
         command("systemctl", "start", *units, timeout=240)
 
     if phase == "prepare":
+        from scripts import clientflow_lab_graphics
+
+        clientflow_lab_graphics.provision(req["graphics_sha256"], mark)
         mark("enroll")
         command("useradd", "--create-home", "--shell", "/usr/sbin/nologin", cli.KIOSK_USER)
         kiosk_runtime(cli.KIOSK_USER, phase)
@@ -357,15 +401,25 @@ def exercise(req, phase):
         mark("claim")
         issued = enroll(ROOT, ETC, source, manifest)
         require(issued == credentials(ROOT, ETC), "Persisted credential substitution")
+        cli._write_public_client_metadata(
+            layout, client_id=424242, client_name="Disposable services", locality=None
+        )
         cli._copy_install_configuration(layout, release.name, ca_file=None, kiosk_user=cli.KIOSK_USER)
     url, expected = credentials(ROOT, ETC)
     before_identity = graph.identity()
+    launches = []
     with listener(ROOT, url, expected) as events:
+
+        def graphical(release, units, timeout=150):
+            invocations = observe(units, events, timeout=timeout)
+            launches.append(registered_gui(cli.KIOSK_USER, release, units, events, invocations))
+            return invocations
+
         if phase == "prepare":
             mark("source_services")
             units = unit_scope(tx, release)
             start(release, units)
-            prior = observe(units, events)
+            prior = graphical(release, units)
             previous = graph.enrolled_graph(tx, layout, release.name)
 
             def stop_units():
@@ -384,7 +438,7 @@ def exercise(req, phase):
             release = stage("target", target)
             units = unit_scope(tx, release)
             start(release, units)
-            current = observe(units, events)
+            current = graphical(release, units)
             require(not set(prior.values()).intersection(current.values()), "Predecessor still running")
             require(
                 previous["enrollment_sha256"]
@@ -421,7 +475,7 @@ def exercise(req, phase):
                 tx._verify_live_runtime_seal(layout, rid, manifest)
                 units = unit_scope(tx, release)
                 start(release, units)
-                active = observe(units, events)
+                active = graphical(release, units)
                 require(
                     not used.intersection(active.values())
                     and tx._read_active_release_id(layout) == rid
@@ -435,8 +489,12 @@ def exercise(req, phase):
         else:
             mark("reboot_services")
             units = unit_scope(tx, layout.releases / PR_ID)
-            observe(units, events, timeout=310)
             kiosk_runtime(cli.KIOSK_USER, phase)
+            graphical(layout.releases / PR_ID, units, timeout=310)
+        require(
+            launches == ([source["target_release_id"], PR_ID] * 2 if phase == "prepare" else [PR_ID]),
+            "Missing registered desktop transition",
+        )
         require(tx._read_active_release_id(layout) == PR_ID, "Unexpected runtime link")
         state = tx.load_state(layout)
         require(
@@ -469,6 +527,7 @@ def exercise(req, phase):
         )
         proof = graph.enrolled_graph(tx, layout, PR_ID)
         return dict(
+            gui_sha256=gui_binding(req),
             units_sha256=proof["units_sha256"],
             enrollment_sha256=proof["enrollment_sha256"],
             identity_sha256=graph.identity(),

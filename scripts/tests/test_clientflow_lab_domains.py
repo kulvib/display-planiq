@@ -35,6 +35,7 @@ def service_request():
         preparation="domain_services",
         image_sha256=lab.SHA,
         kit_sha256="2" * 64,
+        graphics_sha256="3" * 64,
     )
 
 
@@ -46,8 +47,12 @@ def test_separate_proof():
         reboot=str(uuid.uuid4()),
         **{key: "f" * 64 for key in domains.FIELDS},
     )
+    with pytest.raises(ValueError):
+        lab.validate(proof, req, set())
+    proof["gui_sha256"] = domains.gui_binding(req)
     seen = set()
     case = lab.validate(proof, req, seen)
+    assert case["registered_gui_sequences"] == [1273, 1274, 1273, 1274, 1274]
     assert case["domain_agents"] == 6 and case["required_sockets"] == 13
     assert not any(
         case[k]
@@ -68,6 +73,7 @@ def test_separate_proof():
             lab.validate({k: v for k, v in proof.items() if k != field}, req, set())
     for change in (
         dict(protocol=lab.PROTOCOL),
+        dict(graphics_sha256=""),
         dict(preparation="native"),
         dict(edge=dict(req["edge"], source=lab.matrix().edge(lab.sources(lab.matrix(), 1)[0])["source"])),
         dict(
@@ -135,3 +141,78 @@ def test_partial_unit_success_is_insufficient(monkeypatch):
     with pytest.raises(ValueError, match="Inactive unit"):
         domains.observe(["a.service", "b.service"], {})
     assert "inactive_b_service" in domains.STEPS
+
+
+def test_packaged_gui_requires_recent_matching_contact(tmp_path):
+    import ast
+
+    gui = Path(__file__).resolve().parents[2] / "client/libexec/local-gui"
+    tree = ast.parse(gui.read_text())
+    tree.body = [
+        f
+        for f in tree.body
+        if isinstance(f, ast.FunctionDef)
+        and f.name in {"_backend_sync_display", "_read_json", "_format_age"}
+    ]
+    path = tmp_path / "success"
+    scope = dict(
+        Path=Path,
+        Any=object,
+        STATUS_SYNC_PATH=path,
+        BACKEND_SYNC_WARN_SECONDS=45,
+        BACKEND_SYNC_FAILED_SECONDS=120,
+        COLOR_RED="red",
+        COLOR_ORANGE="orange",
+        COLOR_GREEN="green",
+        json=json,
+    )
+    exec(compile(tree, str(gui), "exec"), scope)
+
+    def sync(state="active"):
+        return scope["_backend_sync_display"](service_state=state, client_id="42", now=1000)
+
+    assert sync() == ("Afventer sync", "orange", False)
+    good = dict(schema_version=1, client_id=42, updated_at=955)
+    path.write_text(json.dumps(good))
+    assert sync()[1:] == ("green", True)
+    for service in ("failed", "inactive", "activating", "unknown"):
+        assert not sync(service)[2]
+    for patch in [
+        dict(client_id=43),
+        dict(client_id="42"),
+        dict(schema_version=True),
+        *(dict(updated_at=v) for v in [954.99, 880, 1001, None, "999", True, float("nan")]),
+    ]:
+        path.write_text(json.dumps(dict(good, **patch)))
+        assert sync()[1] != "green" and not sync()[2]
+
+
+def test_media_inventory_rejects_replacements_and_unsafe_paths(tmp_path):
+    from scripts.clientflow_lab_graphics import inventory, root_extent
+
+    table = dict(label="gpt", unit="sectors", sectorsize=512, partitions=[dict(start=2048, size=6000000)])
+    assert root_extent(table) == (1048576, 3072000000)
+    for change in (dict(label="dos"), dict(partitions=[]), dict(partitions=table["partitions"] * 2)):
+        with pytest.raises(ValueError):
+            root_extent(dict(table, **change))
+    with pytest.raises(ValueError):
+        inventory(tmp_path)
+    deb = tmp_path / "0000.deb"
+    deb.write_bytes(b"first")
+    prior = inventory(tmp_path)
+    deb.write_bytes(b"second")
+    assert inventory(tmp_path) != prior
+    (tmp_path / "0001.deb").symlink_to(deb)
+    with pytest.raises(ValueError):
+        inventory(tmp_path)
+
+
+def test_closed_release_review_rejects_unexpected_approval(monkeypatch):
+    from scripts.review_clientflow_lab import release_review
+    from service1 import clientflow_rollback_pair_policy as approvals
+
+    review = release_review(lab.matrix())
+    assert len(review["retained"]) == 3 and review["production_approved"] is False
+    monkeypatch.setattr(approvals, "REVIEWED_SERVER_PAIRS", frozenset({"unexpected"}))
+    with pytest.raises(ValueError):
+        release_review(lab.matrix())

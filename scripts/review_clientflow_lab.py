@@ -1,4 +1,4 @@
-"""Revalidate bounded I678 records from one successful PR run. No deployment authority."""
+"""Revalidate bounded I679 records from one successful PR run. No deployment authority."""
 
 import argparse
 from collections import Counter
@@ -63,6 +63,37 @@ def validate_cycle(cycle, target):
         )
 
 
+def release_review(plan):
+    """Report the exact closed baseline. Lab records cannot confer approval."""
+    from service1.clientflow_rollback_pair_policy import REVIEWED_SERVER_PAIRS, REVIEWED_LOCAL_PAIRS
+
+    catalog = preview.contract.document(ROOT, preview.contract.CATALOG)
+    registry, _ = preview.contract.reviewed_predecessor(ROOT)
+    preview.contract.closed_catalog(ROOT, registry)
+    (stable,) = catalog["releases"]
+    require(
+        stable["release_id"] == plan.target_id
+        and not REVIEWED_LOCAL_PAIRS
+        and not REVIEWED_SERVER_PAIRS
+        and stable["rollback_allowed"] is False
+        and stable["installable"] is False
+        and stable["update_allowed"] is False
+        and catalog["default_install_version"] is None
+        and len(plan.retained) == 3,
+        "Distribution policy changed. Reassess the release independently.",
+    )
+    return dict(
+        stable=plan.target_id,
+        retained=sorted(plan.retained),
+        registry_sha256=plan.registry_sha256,
+        security_sha256=plan.security_sha256,
+        catalog_sha256=lab.fingerprint(catalog),
+        reviewed_server_pairs=0,
+        reviewed_local_pairs=0,
+        production_approved=False,
+    )
+
+
 def review(records, commit):
     require(
         re.fullmatch("[a-f0-9]{40}", commit)
@@ -82,7 +113,12 @@ def review(records, commit):
     _, rows, refs = preview.contract.general_candidate(ROOT)
     sources = {**plan.sources, plan.target_id: plan.target}
     lanes = records["PR_CANDIDATE_LANE"]
-    require(len(lanes) == 4 and {s["lane"] for s in lanes} == set(range(4)), "Incomplete lanes")
+    require(
+        all(type(s["lane"]) is int for s in lanes)
+        and len(lanes) == 4
+        and {s["lane"] for s in lanes} == set(range(4)),
+        "Incomplete lanes",
+    )
     target = lanes[0]["target"]
     for lane in lanes:
         group = preview.partition(plan, rows, lane["lane"])
@@ -210,6 +246,9 @@ def review(records, commit):
         sockets=domain["required_sockets"],
         signed_test_cycles=2,
         preactivation_launches=desktop["launches"],
+        registered_gui_sequences=domain["registered_gui_sequences"],
+        graphics_sha256=domain["request"]["graphics_sha256"],
+        release_review=release_review(plan),
         **lab.DENIALS,
     )
 

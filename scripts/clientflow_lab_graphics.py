@@ -1,0 +1,178 @@
+"""Resolve Ubuntu packages against the pinned cloud image. No host mounts or package installs."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+
+from service1.clientflow_managed_release_registry import require
+from service1.clientflow_rotation_planning import fingerprint
+
+PACKAGES = (
+    "gnome-shell",
+    "libgl1-mesa-dri",
+    "dbus-daemon",
+    "libglib2.0-bin",
+    "python3-gi",
+    "python3-gi-cairo",
+    "gir1.2-gtk-4.0",
+    "gir1.2-gdkpixbuf-2.0",
+    "fonts-dejavu-core",
+)
+
+
+def inventory(directory):
+    files = sorted(directory.iterdir())
+    require(0 < len(files) <= 1200, "Invalid desktop package count")
+    entries = {}
+    total = 0
+    for i, file in enumerate(files):
+        info = file.lstat()
+        total += info.st_size
+        require(
+            file.name == f"{i:04d}.deb"
+            and stat.S_ISREG(info.st_mode)
+            and info.st_size > 0
+            and total <= 1024**3,
+            "Unexpected desktop media",
+        )
+        with file.open("rb") as handle:
+            entries[file.name] = hashlib.file_digest(handle, "sha256").hexdigest()
+    return fingerprint(entries)
+
+
+def root_extent(table):
+    require(
+        table["label"] == "gpt" and table["unit"] == "sectors" and table["sectorsize"] == 512,
+        "Unexpected Ubuntu partition table",
+    )
+    # Canonical's cloud root partition is the only multi-GiB filesystem.
+    (root,) = [p for p in table["partitions"] if p["size"] >= 2 * 1024**3 // 512]
+    offset, size = root["start"] * 512, root["size"] * 512
+    require(0 < offset < offset + size <= 12 * 1024**3, "Unexpected root extent")
+    return offset, size
+
+
+def prepare(directory, cloud):
+    require(
+        os.geteuid() != 0 and shutil.disk_usage(directory).free > 10 * 1024**3,
+        "Nonroot desktop scratch required",
+    )
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        work = Path(tmp)
+        disk, part, status, cache = (work / n for n in ("disk", "part", "status", "archives"))
+        subprocess.run(
+            ["qemu-img", "convert", "-f", "qcow2", "-O", "raw", cloud, disk], check=True, timeout=100
+        )
+        table = json.loads(subprocess.check_output(["/usr/sbin/sfdisk", "--json", disk], timeout=15))
+        offset, size = root_extent(table["partitiontable"])
+        subprocess.run(
+            [
+                "dd",
+                f"if={disk}",
+                f"of={part}",
+                "bs=4M",
+                f"skip={offset}B",
+                f"count={size}B",
+                "conv=sparse",
+                "status=none",
+            ],
+            check=True,
+            timeout=100,
+        )
+        disk.unlink()
+        with status.open("xb") as handle:
+            subprocess.run(
+                ["/usr/sbin/debugfs", "-R", "cat /var/lib/dpkg/status", part],
+                stdout=handle,
+                timeout=20,
+                check=True,
+            )
+        part.unlink()
+        require(b"Package: cloud-init\n" in status.read_bytes(), "Missing cloud package state")
+        cache.mkdir()
+        (cache / "partial").mkdir()
+        subprocess.run(
+            [
+                "/usr/bin/apt-get",
+                "-o",
+                f"Dir::State::status={status}",
+                "-o",
+                f"Dir::Cache::archives={cache}",
+                "-o",
+                "Dir::Cache::pkgcache=",
+                "-o",
+                "Dir::Cache::srcpkgcache=",
+                "-o",
+                "Debug::NoLocking=true",
+                "-o",
+                "Acquire::Retries=2",
+                "--no-install-recommends",
+                "--no-remove",
+                "--download-only",
+                "-qy",
+                "install",
+                *PACKAGES,
+            ],
+            check=True,
+            timeout=420,
+        )
+        dest = directory / "graphics"
+        dest.mkdir()
+        for i, path in enumerate(sorted(cache.glob("*.deb"))):
+            path.rename(dest / f"{i:04d}.deb")
+        print("PR_GNOME_MEDIA=" + inventory(dest), flush=True)
+
+
+def provision(expected, mark):
+    # Called only by the verified first-boot service supervisor. Mount the
+    # read-only ISO again, verify the entire package set before invoking dpkg.
+    seed = Path("/run/cf-seed")
+    require(seed.is_dir() and not seed.is_mount() and not seed.is_symlink(), "Invalid seed mount")
+    subprocess.run(
+        ["mount", "-o", "ro,nosuid,nodev,noexec", "/dev/disk/by-label/cidata", seed], check=True, timeout=15
+    )
+    try:
+        media = seed / "graphics"
+        require(not media.is_symlink() and inventory(media) == expected, "Changed desktop media")
+        mark("desktop_packages")
+        # No repository indexes, remote sources, recommendations, service
+        # environment or package removals in the disposable guest.
+        result = subprocess.run(
+            [
+                "/usr/bin/apt-get",
+                "-o",
+                "Dir::Etc::sourcelist=/dev/null",
+                "-o",
+                "Dir::Etc::sourceparts=-",
+                "-o",
+                "Dpkg::Options::=--force-confold",
+                "--no-install-recommends",
+                "--no-remove",
+                "-qy",
+                "install",
+                *sorted(media.iterdir()),
+            ],
+            capture_output=True,
+            timeout=480,
+            umask=0o022,
+            env=dict(
+                PATH="/usr/sbin:/usr/bin:/sbin:/bin",
+                LANG="C.UTF-8",
+                DEBIAN_FRONTEND="noninteractive",
+                NEEDRESTART_MODE="l",
+            ),
+        )
+        if result.returncode:
+            for name in re.findall(
+                rb"(?:Setting up |Unpacking |E: Package )([a-z0-9-]+)", result.stdout + result.stderr
+            )[-3:]:
+                mark("apt_" + name.decode().replace("-", "_")[:32])
+            result.check_returncode()
+    finally:
+        subprocess.run(["umount", seed], check=True, timeout=15)

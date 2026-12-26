@@ -1,12 +1,9 @@
-"""Exercise the actual preactivation GUI on an isolated GNOME Wayland session.
-
-This runs as the ephemeral Ubuntu CI user, without a display login, secrets,
-system changes or a ClientFlow installation. It is not a desktop VM receipt.
-"""
+"""Exercise the preactivation GUI on CI or the packaged GUI in a networkless guest."""
 
 import json
 import os
 from pathlib import Path
+import pwd
 import runpy
 import subprocess
 import sys
@@ -15,6 +12,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 SIZE = (1920, 1080)
+ACTIVE = Path("/opt/clientflow/active")
+REGISTERED = os.environ.get("CF_LAB_RELEASE")
 
 
 def require(ok, message):
@@ -24,7 +23,10 @@ def require(ok, message):
 
 def gui():
     # GTK derives GType names from the Python module. The default <run_path> is invalid.
-    code = runpy.run_path(str(ROOT / "client/libexec/local-gui"), run_name="clientflow_local_gui")
+    program = (
+        ACTIVE / "client-runtime/libexec/local-gui" if REGISTERED else ROOT / "client/libexec/local-gui"
+    )
+    code = runpy.run_path(str(program), run_name="clientflow_local_gui")
     app = code["ClientFlowApplication"]()
     loop = code["GLib"]
     seen = []
@@ -44,16 +46,33 @@ def gui():
                 window.get_surface().get_mapped() and window.get_width() > 0 and window.get_height() > 0,
                 "No visible GTK surface",
             )
-            require(
-                not window.get_deletable()
-                and not window.start_button.get_sensitive()
-                and not window.stop_button.get_sensitive(),
-                "Unlocked preactivation controls",
-            )
+            require(not window.get_deletable(), "Unlocked window")
+            if REGISTERED:
+                version, sequence = REGISTERED.removeprefix("clientflow-").split("-seq-")
+                require(
+                    not code["PREACTIVATION_MODE"]
+                    and window.labels["client_id"].get_text() == "424242"
+                    and window.labels["version"].get_text() == f"v{version} · seq {sequence}"
+                    and window.labels["backend_sync"].get_text() == "Afventer sync"
+                    and (
+                        sequence != "1274"
+                        or (
+                            window.labels["backend"].get_text() == "Registreret / status afventer"
+                            and window.labels["operational_status"].get_text()
+                            == "Registreret – henter status"
+                        )
+                    ),
+                    "Incorrect registered GUI identity or status unit",
+                )
+            else:
+                require(
+                    not window.start_button.get_sensitive() and not window.stop_button.get_sensitive(),
+                    "Unlocked preactivation controls",
+                )
             require(len(window.calendar_labels) == 7, "Missing calendar rows")
             require(
                 status["pid"] == os.getpid() and status["state"] == "running" and not status["error"],
-                "GUI failed its preactivation health check",
+                "GUI failed its health check",
             )
             if not seen:
                 seen.append(status["updated_at"])
@@ -116,11 +135,18 @@ def session():
                 CLIENTFLOW_VERSION_PATH=str(ROOT / "client/VERSION"),
                 CLIENTFLOW_RELEASE_INPUT_PATH=str(ROOT / "client/release/release-input.json"),
             )
-            for _ in range(2):
+            if REGISTERED:
+                environment["CLIENTFLOW_GUI_MODE"] = "active"
+                for key in ("CLIENTFLOW_VERSION_PATH", "CLIENTFLOW_RELEASE_INPUT_PATH"):
+                    del environment[key]
+            for _ in range(1 if REGISTERED else 2):
                 subprocess.run(
                     [sys.executable, "-IB", __file__, "gui"], check=True, timeout=32, env=environment
                 )
                 require(shell.poll() is None and detect(environment=environment)["ok"], "Compositor lost")
+            if REGISTERED:
+                print("PR_GNOME_REGISTERED=" + REGISTERED, flush=True)
+                return
             print(
                 "PR_GNOME_GUI="
                 + json.dumps(
@@ -145,14 +171,25 @@ def session():
 
 
 def main():
-    require(
-        os.geteuid() != 0
-        and os.environ.get("GITHUB_ACTIONS") == "true"
-        and os.environ.get("GITHUB_REPOSITORY") == "kulvib/display-planiq"
-        and not Path("/etc/clientflow").exists()
-        and not Path("/opt/clientflow").exists(),
-        "Disposable GitHub runner required",
-    )
+    require(os.geteuid() != 0, "Unprivileged GUI required")
+    if REGISTERED:
+        require(
+            ROOT == Path("/opt/cf-lab")
+            and REGISTERED in {"clientflow-1.4.23-seq-1273", "clientflow-1.4.24-seq-1274"}
+            and ACTIVE.resolve(strict=True) == Path("/opt/clientflow/releases") / REGISTERED
+            and pwd.getpwuid(os.geteuid()).pw_name == "clientflow-kiosk"
+            and {n.name for n in Path("/sys/class/net").iterdir()} == {"lo"}
+            and subprocess.check_output(["systemd-detect-virt", "--vm"], timeout=5).strip() == b"kvm",
+            "Wrong desktop guest",
+        )
+    else:
+        require(
+            os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("GITHUB_REPOSITORY") == "kulvib/display-planiq"
+            and not Path("/etc/clientflow").exists()
+            and not Path("/opt/clientflow").exists(),
+            "Disposable GitHub runner required",
+        )
     if sys.argv[1:] == ["gui"]:
         gui()
     elif sys.argv[1:] == ["session"]:
@@ -160,8 +197,11 @@ def main():
     else:
         require(
             not sys.argv[1:]
-            and os.environ["GITHUB_SHA"]
-            == subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+            and (
+                REGISTERED
+                or os.environ["GITHUB_SHA"]
+                == subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+            ),
             "Wrong desktop source",
         )
         with tempfile.TemporaryDirectory() as work:
@@ -177,7 +217,11 @@ def main():
                 GSETTINGS_BACKEND="memory",
                 LIBGL_ALWAYS_SOFTWARE="1",
                 GTK_A11Y="none",
-                **{k: os.environ[k] for k in ("GITHUB_SHA", "GITHUB_ACTIONS", "GITHUB_REPOSITORY")},
+                **(
+                    {"CF_LAB_RELEASE": REGISTERED}
+                    if REGISTERED
+                    else {k: os.environ[k] for k in ("GITHUB_SHA", "GITHUB_ACTIONS", "GITHUB_REPOSITORY")}
+                ),
             )
             subprocess.run(
                 ["dbus-run-session", "--", sys.executable, "-IB", __file__, "session"],

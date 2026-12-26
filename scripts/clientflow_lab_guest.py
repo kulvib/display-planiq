@@ -39,8 +39,12 @@ PROTOCOL = "clientflow-archive-reboot-v3"
 def check_request(req):
     plan = matrix()
     sid = req["edge"]["source"]["target_release_id"]
+    fields = {"edge", "preparation", "uuid", "nonce", "protocol", "image_sha256", "kit_sha256"}
+    if req["protocol"] == domains.PROTOCOL:
+        fields.add("graphics_sha256")
+        require(DIGEST.fullmatch(req.get("graphics_sha256", "")), "Missing graphics media")
     require(
-        set(req) == {"edge", "preparation", "uuid", "nonce", "protocol", "image_sha256", "kit_sha256"}
+        set(req) == fields
         and req["image_sha256"] == SHA
         and req["protocol"] in (PROTOCOL, domains.PROTOCOL)
         and str(uuid.UUID(req["uuid"])) == req["uuid"]

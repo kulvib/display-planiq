@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "backend")]
 from scripts import clientflow_distribution_vm as vm
 from scripts import clientflow_lab_domains as domains
+from scripts import clientflow_lab_graphics as graphics
 from scripts.clientflow_lab_guest import PROTOCOL, SHA, check_request, proof_fields
 from scripts.prepare_clientflow_distribution_lab import build
 from service1.clientflow_distribution import matrix, DIGEST, NO_GRANT
@@ -204,6 +205,7 @@ def make_seed(work, req, kit, media, *, pr_bundle=None):
             str(meta),
             str(kit),
             str(network),
+            *(["graphics=" + str(kit.parent / "graphics")] if pr_bundle is not None else []),
             *[
                 name
                 + ".tar="
@@ -216,7 +218,7 @@ def make_seed(work, req, kit, media, *, pr_bundle=None):
             ],
         ],
         check=True,
-        timeout=30,
+        timeout=90,
     )
 
 
@@ -292,7 +294,9 @@ def validate(proof, req, seen):
     seen.update([proof["boot"], proof["reboot"], req["uuid"], req["nonce"], sid])
     case = dict(source=sid, preparation=req["preparation"], request=req, proof=proof, **DENIALS)
     if req["protocol"] == domains.PROTOCOL:
+        require(proof["gui_sha256"] == domains.gui_binding(req), "Wrong registered desktop proof")
         case.update(
+            registered_gui_sequences=[1273, 1274, 1273, 1274, 1274],
             domain_agents=6,
             service_recovery_verified=True,
             required_sockets=13,
@@ -418,6 +422,7 @@ def service_guest(directory, snapshot, bundle, reference):
         nonce=secrets.token_hex(32),
         edge=dict(source=plan.target, target=snapshot),
         preparation="domain_services",
+        graphics_sha256=graphics.inventory(directory / "graphics"),
         image_sha256=SHA,
         kit_sha256=hashlib.sha256((directory / "kit.tar").read_bytes()).hexdigest(),
     )
@@ -568,5 +573,7 @@ if __name__ == "__main__":
         )
         if args.phase == "prepare":
             print(json.dumps(prepare(args.directory)))
+            if args.lane == 2 and os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+                graphics.prepare(args.directory, args.directory / IMAGE)
         else:
             replay(args.directory, args.lane)

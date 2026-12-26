@@ -149,3 +149,13 @@ python -IB scripts/review_clientflow_lab.py --commit "$PR_MERGE_SHA" < records.j
 ```
 
 Continue to require the complete registered desktop matrix on reviewed images, trusted delivery to installed older clients, official release bytes and policy approval, signed operations through the ordinary backend, and new physical evidence after an ordinary installation. The lab records never confer an ordinary operation or any of the 33 physical checks.
+
+## I679 · Registered Wayland checks during service recovery
+
+The PR service guest (protocol v3, lane 2) uses the same pinned Ubuntu image and read-only NoCloud seed. Before downloading releases the nonroot runner extracts the image's dpkg status without mounting its filesystem. APT resolves GNOME Shell, GTK and their dependencies against that state with normal repository authentication. Only the bounded package set goes onto the ISO. Its digest is printed as PR_GNOME_MEDIA and bound to the VM request. The networkless guest checks that digest before offline installation. Packages follow signed Ubuntu indexes and can vary across runs. They are never ClientFlow release inputs.
+
+The guest launches the active release's GTK application as the kiosk account on a private headless Mutter display at 1920×1080. Require visible surfaces, refresh after a close request, calendar rows, correct identity, version and sequence, six unchanged service invocations and 13 sockets. Check 1273, 1274, recovered 1273, retried 1274 and 1274 after an actual reboot. Enrollment is synthetic. The token endpoint deliberately returns 503. On 1274 an active status service alone must leave backend contact pending. The GUI checks the last successful status timestamp and client ID without extra requests.
+
+Use the I678 collection command with fresh records. Compare the lane 2 media digest with the review output. Require the exact closed catalog and registry, three retained IDs, no reviewed Server or Local pairs, and the five registered launches. A media mismatch, missing boot or changed approval policy invalidates this review.
+
+This is a registered service subset on a virtual monitor. It cannot certify graphical login, the complete service graph, token grants or authorized production activation. The 22 full desktop cases, older-client delivery, canonical artifact and rollback pair approvals, ordinary backend lifecycle, and independent physical qualification remain separate requirements. Keep fresh install and distribution closed.

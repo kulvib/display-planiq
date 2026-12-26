@@ -53,7 +53,7 @@ jobs:
           test "$(nproc)" -ge 4
           test -c /dev/kvm || { echo 'KVM device unavailable on this runner'; exit 3; }
           sudo apt-get -q update
-          sudo apt-get install -y --no-install-recommends --no-upgrade acl genisoimage ovmf qemu-system-x86 qemu-utils
+          sudo apt-get install -y --no-install-recommends --no-upgrade acl fdisk e2fsprogs genisoimage ovmf qemu-system-x86 qemu-utils
           # Device ACLs can be lost when the runner refreshes the KVM device.
           # The system group is confined to this ephemeral job VM.
           sudo usermod -aG kvm "$(id -un)"
