@@ -65,6 +65,8 @@ SUCCESS = {
     "final_status": "accepted",
     "browser_countdown_seconds": 10,
     "fixture_catalog": True,
+    "https_screen": True,
+    "calendar_delivered": True,
     "operator_fixture": True,
 }
 
@@ -192,6 +194,42 @@ def certificates(private, ca):
         "-CAfile",
         str(ca),
         str(private / "tls.crt"),
+    )
+
+
+def browser_ca(account, ca):
+    # Only the disposable kiosk account, before its first login. Chromium
+    # prefers an existing shared NSS database even with a versioned XDG root.
+    home = Path(account.pw_dir)
+    database = home / ".pki/nssdb"
+    require(
+        account.pw_uid != 0 and not os.path.lexists(database),
+        "Expected a new kiosk profile",
+    )
+
+    def run(*cmd):
+        return subprocess.check_output(
+            cmd,
+            timeout=20,
+            stderr=subprocess.PIPE,
+            user=account.pw_uid,
+            group=account.pw_gid,
+            extra_groups=(),
+            cwd=home,
+            umask=0o077,
+            env=dict(PATH="/usr/bin:/bin", HOME=str(home), LANG="C.UTF-8"),
+        )
+
+    run("/usr/bin/mkdir", "-p", str(database))
+
+    def nss(*args):
+        return run("/usr/bin/certutil", "-d", "sql:" + str(database), *args)
+
+    nss("-N", "--empty-password")
+    nss("-A", "-n", "Lab CA", "-t", "C,,", "-i", str(ca))
+    require(
+        nss("-L", "-n", "Lab CA", "-a").split() == ca.read_bytes().split(),
+        "Unexpected browser CA",
     )
 
 
@@ -651,6 +689,11 @@ def enroll(req):
             ROOT / "client/bootstrap" / name,
         )
     common.install_persistent_bootstrap(ROOT / "client/bootstrap")
+    mark("browser_ca")
+    browser_ca(
+        pwd.getpwnam("clientflow-kiosk"),
+        Path("/usr/local/share/ca-certificates/cf-lab.crt"),
+    )
     mark("factory_login")
     common.prepare_factory_graphical_login()
     mark("factory_sudoers")
@@ -681,7 +724,7 @@ def enroll(req):
     )
     api(
         "/api/clients/1/approve",
-        {"kiosk_url": URL + "/screen"},
+        {"organization_id": 1, "kiosk_url": URL + "/screen"},
         operator=True,
         expected=409,
     )
@@ -733,6 +776,12 @@ def verify_credentials(approved):
                 and token["access_token"],
                 "Mixed domain proof",
             )
+
+
+def display_proof(events, boot):
+    return {boot + " /screen", boot + " /api/display-agent/clients/1/calendar"} <= set(
+        events.splitlines()
+    )
 
 
 def verify_handoff(payload, previous, current):
@@ -787,7 +836,11 @@ def run(req, phase, boot, emit):
         mark("pending_domains")
         verify_credentials(False)
         mark("approve")
-        api("/api/clients/1/approve", {"kiosk_url": URL + "/screen"}, operator=True)
+        api(
+            "/api/clients/1/approve",
+            {"organization_id": 1, "kiosk_url": URL + "/screen"},
+            operator=True,
+        )
         (ROOT / "before.json").write_text(json.dumps(dict(boot=boot)))
         os.sync()
         emit(req, "approved", identity=initial["identity"])
@@ -799,6 +852,8 @@ def run(req, phase, boot, emit):
     wait_for(lambda: json.loads(HANDOFF.read_bytes())["status"] == "accepted", 270)
     accepted = json.loads(HANDOFF.read_bytes())
     verify_handoff(accepted, previous, boot)
+    mark("display_proof")
+    wait_for(lambda: display_proof((DATA / "display-events").read_text(), boot), 90)
     verify_credentials(True)
     mark("confirm_handoff")
     state = json.loads(INSTALL.read_bytes())
@@ -871,6 +926,12 @@ def validate(req, proof, seen, denials):
 
 def diagnostics():
     # Keep logs private even on setup failure. Emit only fixed tags and source locations.
+    for path in ("events", "display-events"):
+        if (DATA / path).is_file():
+            observed = (DATA / path).read_text()
+            for item in ("/screen", "/calendar", " 404", " 409", " 500"):
+                if item in observed:
+                    mark("seen_" + item[1:])
     for name in (
         "NetworkManager",
         "cf-lab-api",
@@ -922,6 +983,24 @@ def diagnostics():
                 "timed out",
                 "TimeoutError",
                 "FileManager1",
+                "canonical Chrome",
+                "SSL handshake",
+                "ERR_CERT",
+                "ikke identitetsverificeres",
+                "Chrome-version",
+                "DevTools",
+                "Browser Guard",
+                "ikke verificeret running",
+                "Browser boot-marker",
+                "Kritiske ClientFlow",
+                "ikke complete",
+                "ikke observeret aktiv",
+                "kiosk-side matcher",
+                "cookie-mode",
+                "fejl er observeret",
+                "ikke aktiv på seat0",
+                "ikke verificeret applied",
+                "Approved-status",
             ):
                 if tag in logs:
                     mark(re.sub("[^a-zA-Z0-9]", "_", tag))

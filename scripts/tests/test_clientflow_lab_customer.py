@@ -261,3 +261,43 @@ def test_private_guest_apt_configuration_drops_runner_variants(tmp_path):
     assert 'Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";' in output
     assert 'APT::Update::Error-Mode "any";' in output
     assert "AllowInsecureRepositories" not in (tmp_path / "guest.conf").read_text()
+
+
+def test_display_delivery_must_be_observed_on_acceptance_boot():
+    screen = "b /screen"
+    calendar = "b /api/display-agent/clients/1/calendar"
+    assert customer.display_proof(screen + "\n" + calendar, "b")
+    assert not customer.display_proof(screen + "\n" + calendar, "a")
+    assert not customer.display_proof(
+        screen + "\na /api/display-agent/clients/1/calendar", "b"
+    )
+    assert not customer.display_proof(calendar, "b")
+    assert not customer.display_proof(screen, "b")
+
+
+def test_offline_browser_trust_is_scoped_to_disposable_user(tmp_path, monkeypatch):
+    import os
+    import shutil
+    import subprocess
+    from types import SimpleNamespace
+
+    if not shutil.which("certutil") or os.getuid() == 0:
+        pytest.skip("Disposable unprivileged NSS test")
+    original = subprocess.check_output
+
+    def as_current_user(cmd, **kwargs):
+        if "user" in kwargs:
+            assert kwargs.pop("user") == os.getuid()
+            assert kwargs.pop("group") == os.getgid()
+            assert kwargs.pop("extra_groups") == ()
+        return original(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "check_output", as_current_user)
+    account = SimpleNamespace(
+        pw_dir=str(tmp_path), pw_uid=os.getuid(), pw_gid=os.getgid()
+    )
+    ca = tmp_path / "ca.crt"
+    customer.certificates(tmp_path, ca)
+    customer.browser_ca(account, ca)
+    with pytest.raises(ValueError):
+        customer.browser_ca(account, ca)

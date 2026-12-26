@@ -81,6 +81,7 @@ def platform_packages(status):
 
 CUSTOMER = (
     "network-manager",
+    "libnss3-tools",
     "gnome-session-bin",
     "xwayland",
     "nautilus",

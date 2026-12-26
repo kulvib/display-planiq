@@ -173,7 +173,9 @@ def test_display_runtime_proof_requires_current_boot_exact_countdown_and_configu
     ]
     (pid_dir / "cmdline").write_bytes(("\0".join(command) + "\0").encode())
     monkeypatch.setattr(gate, "CANONICAL_CHROME_EXECUTABLE", chrome_executable)
-    monkeypatch.setattr(gate, "CANONICAL_CHROME_PROFILE", tmp_path / "browser-profile")
+    monkeypatch.setattr(gate, "CHROME_STATE", tmp_path)
+    monkeypatch.setattr(gate.chrome_profile_storage, "locked_installed_version",
+                        lambda root: gate.chrome_profile_storage.LEGACY_VERSION)
     monkeypatch.setattr(gate.pwd, "getpwnam", lambda _username: namedtuple("Pw", "pw_uid")(1001))
     monkeypatch.setattr(gate, "DISPLAY_CONFIG_PATH", config)
     monkeypatch.setattr(gate, "DISPLAY_STATUS_PATH", status)
@@ -192,9 +194,10 @@ def test_display_runtime_proof_requires_current_boot_exact_countdown_and_configu
         gate._verify_display_runtime("boot-b")
 
 
+@pytest.mark.parametrize("version", [gate.chrome_profile_storage.LEGACY_VERSION, "159.0.8154.58-1"])
 @pytest.mark.parametrize("argv0", ["canonical_launcher", "canonical_elf"])
 def test_post_reboot_chrome_acceptance_matches_debian_launcher_and_exec_elf(
-    monkeypatch, tmp_path: Path, argv0: str
+    monkeypatch, tmp_path: Path, argv0: str, version: str
 ) -> None:
     """The real 26.04 Chrome process execs /opt/google/chrome/chrome."""
     executable = tmp_path / "opt" / "google" / "chrome" / "chrome"
@@ -208,7 +211,9 @@ def test_post_reboot_chrome_acceptance_matches_debian_launcher_and_exec_elf(
     proc.mkdir(parents=True)
     (proc / "exe").symlink_to(executable)
     (proc / "status").write_text("Name:\tchrome\nUid:\t1001\t1001\t1001\t1001\n", encoding="ascii")
-    profile = tmp_path / "browser-profile"
+    legacy = tmp_path / "browser-profile"
+    current = tmp_path / "chrome-versioned" / version / "profile"
+    profile = legacy if version == gate.chrome_profile_storage.LEGACY_VERSION else current
     arguments = [
         str(executable if argv0 == "canonical_elf" else launcher),
         "--ozone-platform=wayland", "--start-fullscreen",
@@ -224,9 +229,27 @@ def test_post_reboot_chrome_acceptance_matches_debian_launcher_and_exec_elf(
     monkeypatch.setattr(gate, "PROC_ROOT", proc_root)
     monkeypatch.setattr(gate, "CANONICAL_CHROME_EXECUTABLE", executable)
     monkeypatch.setattr(gate, "CANONICAL_CHROME_LAUNCHER", launcher)
-    monkeypatch.setattr(gate, "CANONICAL_CHROME_PROFILE", profile)
+    monkeypatch.setattr(gate, "CHROME_STATE", tmp_path)
+    monkeypatch.setattr(gate.chrome_profile_storage, "locked_installed_version", lambda root: version)
     monkeypatch.setattr(gate.pwd, "getpwnam", lambda _username: namedtuple("Pw", "pw_uid")(1001))
     gate._verify_chrome_process(4525)
+
+    wrong = current if profile == legacy else legacy
+    for extra in ([f"--user-data-dir={wrong}"], ["--user-data-dir", str(wrong)]):
+        store([*arguments, *extra])
+        with pytest.raises(gate.PostFinalRebootAcceptanceError, match="canonical Chrome"):
+            gate._verify_chrome_process(4525)
+    store([arg.replace(str(profile), str(wrong)) for arg in arguments])
+    with pytest.raises(gate.PostFinalRebootAcceptanceError, match="canonical Chrome"):
+        gate._verify_chrome_process(4525)
+    store(arguments)
+    with monkeypatch.context() as scoped:
+        def mismatch(root):
+            assert root == Path("/opt/clientflow/active")
+            raise RuntimeError("installed package does not match")
+        scoped.setattr(gate.chrome_profile_storage, "locked_installed_version", mismatch)
+        with pytest.raises(gate.PostFinalRebootAcceptanceError, match="Chrome-version"):
+            gate._verify_chrome_process(4525)
 
     # Chromium's Linux setproctitle may flatten the entire cmdline to argv[0].
     # This was observed physically on ClientFlow 1.3.35 / Ubuntu 26.04.

@@ -80,6 +80,9 @@ def application(target, directory):
     tables = [
         models.AuditLog,
         models.Client,
+        models.CalendarMarking,
+        models.Organization,
+        models.OrganizationSeasonTimes,
         models.EnrollmentToken,
         enrollment_models.ClientEnrollmentReceipt,
         enrollment_models.ClientSystemEncryptionKey,
@@ -98,10 +101,18 @@ def application(target, directory):
         client_domain_models.ClientCommand,
     ]
     SQLModel.metadata.create_all(engine, tables=[m.__table__ for m in tables])
+    # A real two-season calendar under a disposable organization's daily
+    # opening hours. Do not have a weekend schedule switch off the VM kiosk.
+    with Session(engine) as db:
+        if db.get(models.Organization, 1) is None:
+            hours = {
+                day: dict(status="on", onTime="00:00", offTime="23:59")
+                for day in models.default_day_times()
+            }
+            db.add(models.Organization(id=1, name="Disposable desktop", day_times=hours))
+            db.commit()
     for route in (client_auth_compat, shared_domain, terminal_auth, remote_desktop_auth):
         route.engine = engine
-    clients.current_and_next_seasons = lambda: []
-    clients._prepare_full_client_read = lambda session, client: client
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
 
     def session():
@@ -169,6 +180,7 @@ def application(target, directory):
                 "/api/clientflow-update/token",
                 "/health",
                 "/screen",
+                "/api/display-agent/clients/1/calendar",
             }
         )
         if path not in allowed and not path.startswith(
@@ -180,6 +192,10 @@ def application(target, directory):
         ):
             return Response(status_code=404)
         response = await call_next(request)
+        if path in {"/screen", "/api/display-agent/clients/1/calendar"} and response.status_code == 200:
+            boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            with (directory / "display-events").open("a") as out:
+                print(boot, path, file=out)
         if path in allowed and path != "/health":
             with (directory / "events").open("a") as out:
                 print(path, response.status_code, file=out)
