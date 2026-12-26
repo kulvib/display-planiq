@@ -106,7 +106,7 @@ def test_reboot_job_limits_access_and_expense():
     job = workflow["jobs"]["archive"]
     assert workflow["permissions"] == {"contents": "read", "actions": "read"}
     assert set(workflow["on"]) == {"pull_request", "workflow_dispatch"}
-    assert job["runs-on"] == "ubuntu-24.04"
+    assert job["runs-on"] == "ubuntu-26.04"
     assert "repository.visibility == 'public'" in job["if"]
     assert "pull_request.head.repo.full_name == github.repository" in job["if"]
     assert job["strategy"]["matrix"]["lane"] == list(range(lab.LANES))

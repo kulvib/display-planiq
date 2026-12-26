@@ -31,7 +31,7 @@ jobs:
       github.event.repository.visibility == 'public' &&
       ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 50
     strategy:
       fail-fast: true
@@ -49,6 +49,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = x86_64
+          /usr/bin/python3 scripts/verify_clientflow_ubuntu2604_host.py --repo "$GITHUB_WORKSPACE"
           test "$(nproc)" -ge 4
           test -c /dev/kvm || { echo 'KVM device unavailable on this runner'; exit 3; }
           sudo apt-get -q update
