@@ -11,7 +11,7 @@ name: ClientFlow disposable archive reboot
       - 'client/release/lib/clientflow_release/cli.py'
       - 'client/release/lib/clientflow_release/enrollment.py'
       - 'backend/service1/clientflow_fresh_install_auth.py'
-      - 'scripts/tests/test_clientflow_lab_reboot.py'
+      - 'scripts/tests/test_clientflow_lab_*.py'
       - 'scripts/prepare_clientflow_distribution_lab.py'
       - 'scripts/clientflow_legacy_preparation.py'
   workflow_dispatch:
@@ -75,7 +75,11 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --disable-pip-version-check --no-deps --require-hashes --only-binary=:all: -r client/release/release-build-requirements.lock.txt
-          python -IB scripts/clientflow_lab_candidate.py "$RUNNER_TEMP/cf-lab" "$LANE"
+          if [ "$LANE" = 2 ]; then
+            sg kvm -c 'export LD_LIBRARY_PATH="$pythonLocation/lib"; python -IB scripts/clientflow_lab_candidate.py "$RUNNER_TEMP/cf-lab" "$LANE"'
+          else
+            python -IB scripts/clientflow_lab_candidate.py "$RUNNER_TEMP/cf-lab" "$LANE"
+          fi
           test -z "$(git status --porcelain=v1 --untracked-files=all)"
       - name: Exercise resource-bounded disposable guests without repository credentials
         run: |

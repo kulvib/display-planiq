@@ -23,6 +23,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "backend")]
 from scripts import clientflow_distribution_vm as vm
+from scripts import clientflow_lab_domains as domains
 from scripts.clientflow_lab_guest import PROTOCOL, SHA, check_request, proof_fields
 from scripts.prepare_clientflow_distribution_lab import build
 from service1.clientflow_distribution import matrix, DIGEST, NO_GRANT
@@ -180,7 +181,8 @@ def prepare(directory):
     return build(directory / "kit.tar")
 
 
-def make_seed(work, req, kit, media):
+def make_seed(work, req, kit, media, *, pr_bundle=None):
+    require((pr_bundle is not None) == (req["protocol"] == domains.PROTOCOL), "Wrong VM media type")
     data = work / "user-data"
     meta = work / "meta-data"
     network = work / "network-config"
@@ -203,7 +205,13 @@ def make_seed(work, req, kit, media):
             str(kit),
             str(network),
             *[
-                name + ".tar=" + str(media / (req["edge"][name]["target_release_id"] + ".tar"))
+                name
+                + ".tar="
+                + str(
+                    pr_bundle
+                    if name == "target" and pr_bundle is not None
+                    else media / (req["edge"][name]["target_release_id"] + ".tar")
+                )
                 for name in ("source", "target")
             ],
         ],
@@ -274,7 +282,17 @@ def validate(proof, req, seen):
         "Replayed, missing or unbound guest proof",
     )
     seen.update([proof["boot"], proof["reboot"], req["uuid"], req["nonce"], sid])
-    return dict(source=sid, preparation=req["preparation"], request=req, proof=proof, **DENIALS)
+    case = dict(source=sid, preparation=req["preparation"], request=req, proof=proof, **DENIALS)
+    if req["protocol"] == domains.PROTOCOL:
+        case.update(
+            domain_agents=6,
+            required_sockets=13,
+            desktop_verified=False,
+            activation_verified=False,
+            token_grants=0,
+            canonical_build=False,
+        )
+    return case
 
 
 def diagnostics(path):
@@ -377,11 +395,42 @@ def execute(directory, plan, sid, kit_sha, seen):
         kit_sha256=kit_sha,
     )
     check_request(req)
+    return run_guest(directory, req, sid, seen)
+
+
+def service_guest(directory, snapshot, bundle, reference):
+    require_host(directory)
+    plan = matrix()
+    vm.verified_file(directory / IMAGE, SHA)
+    vm.verified_file(bundle, snapshot["bundle_sha256"], size=snapshot["bundle_size"])
+    req = dict(
+        protocol=domains.PROTOCOL,
+        uuid=str(uuid.uuid4()),
+        nonce=secrets.token_hex(32),
+        edge=dict(source=plan.target, target=snapshot),
+        preparation="domain_services",
+        image_sha256=SHA,
+        kit_sha256=hashlib.sha256((directory / "kit.tar").read_bytes()).hexdigest(),
+    )
+    sid = check_request(req)
+    require(shutil.disk_usage(directory).free > 6 * 1024**3, "Insufficient service VM scratch")
+    case = run_guest(directory, req, sid, set(), pr_bundle=bundle)
+    require(
+        reference["snapshot"] == plan.target
+        and reference["downloaded_bytes_verified"] is True
+        and case["proof"]["local_source_sha256"] == reference["source_tree_sha256"]
+        and case["proof"]["local_manifest_sha256"] == reference["manifest_sha256"],
+        "Local rollback source differs from approved bytes",
+    )
+    print("PR_DOMAIN_REBOOT=" + json.dumps(case, sort_keys=True), flush=True)
+
+
+def run_guest(directory, req, sid, seen, *, pr_bundle=None):
     media = directory / "media"
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         work = Path(tmp)
         (work / "request").write_text(json.dumps(req))
-        make_seed(work, req, directory / "kit.tar", media)
+        make_seed(work, req, directory / "kit.tar", media, pr_bundle=pr_bundle)
         shutil.copyfile(VARS, work / "vars.fd")
         subprocess.run(
             [

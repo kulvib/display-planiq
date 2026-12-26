@@ -124,3 +124,11 @@ python -B scripts/clientflow_qualification_runtime_observer.py --fresh-review "$
 ```
 
 A matching result emits a new epoch digest and exits 3 with zero inherited checks. Exit 1 indicates missing or inconsistent evidence. This verifies the completed receipt, token, two audit events, original six domain identities, encryption and update credentials. It does not prove runtime health. Keep the digest separate from closed machine reports. The ordinary qualification observer must still independently establish all 33 checks on the new installation, including scheduled sleep, wake and reboot. Never substitute this identity check for the scheduled cycle.
+
+## I677 · Domain agents and rollback preparation
+
+PR lane 2 uses one additional Ubuntu cloud guest with no network adapter. Its two boots and enrollment are separate from the 22 historical reboot exercises. The test persists six credentials from an isolated HTTPS claim and retries a failed completion. It stages the approved 1273 source and PR-only 1274 package, switches the disposable service fixture and starts the release-owned systemd units. Each of the six agents must submit its own token request over TLS on both versions and after reboot. The fixture returns 503 and grants no command access. Verify all 13 socket paths, all unit states, fresh process invocations, a targeted status-agent restart, the identity, the unchanged local inventory and both runtime seals.
+
+Require exactly one PR_DOMAIN_REBOOT and one PR_ROLLBACK_PREPARATION in the same successful run as the I676 records. Check the service target against the common PR envelope and commit. Compare the local and independently reconstructed Server manifest and source-tree digests against the approved 1273 archive reference. Lane 3 uses an offline file transport and discards the reconstructed runtime after verification. Reject any discrepancy, incomplete boot sequence, replayed receipt or changed inventory.
+
+This fixture exercises a service subset. It does not execute the full activation transaction, qualify a GNOME desktop, prove Server delivery, authorize a downgrade or grant production approval. Keep the full enrolled desktop matrix, signed rollback and physical qualification independent.

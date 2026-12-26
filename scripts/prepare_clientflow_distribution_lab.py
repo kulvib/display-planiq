@@ -24,6 +24,7 @@ FILES = {
     "scripts/clientflow_distribution_vm.py",
     "scripts/clientflow_distribution_guest.py",
     "scripts/clientflow_lab_guest.py",
+    "scripts/clientflow_lab_domains.py",
     "scripts/clientflow_lab_install.py",
     "scripts/clientflow_lab_transaction.py",
     "scripts/clientflow_legacy_preparation.py",

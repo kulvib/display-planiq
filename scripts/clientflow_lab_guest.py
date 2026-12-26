@@ -1,6 +1,6 @@
 """Two-boot Ubuntu lab. Only the root supervisor handles the fixed virtual media.
 
-Archived programs run as nobody, with private test state and no capabilities.
+Archive replay runs as nobody. A separate service test starts the actual system units.
 Only the root-owned guest service can reboot this disposable, NIC-less machine.
 """
 
@@ -22,6 +22,7 @@ from service1.clientflow_distribution import matrix, DIGEST
 from service1.clientflow_managed_release_registry import require
 from service1.clientflow_rotation_planning import fingerprint
 from scripts import clientflow_legacy_preparation as bridge
+from scripts import clientflow_lab_domains as domains
 from scripts.clientflow_distribution_vm import PORT, unique_pairs
 
 WORK = Path("/cf")
@@ -41,10 +42,17 @@ def check_request(req):
     require(
         set(req) == {"edge", "preparation", "uuid", "nonce", "protocol", "image_sha256", "kit_sha256"}
         and req["image_sha256"] == SHA
-        and req["protocol"] == PROTOCOL
+        and req["protocol"] in (PROTOCOL, domains.PROTOCOL)
         and str(uuid.UUID(req["uuid"])) == req["uuid"]
-        and all(DIGEST.fullmatch(req[k]) for k in ("nonce", "image_sha256", "kit_sha256"))
-        and fingerprint(req["edge"]) == fingerprint(plan.edge(sid))
+        and all(DIGEST.fullmatch(req[k]) for k in ("nonce", "image_sha256", "kit_sha256")),
+        "Unexpected lab request",
+    )
+    if req["protocol"] == domains.PROTOCOL:
+        require(req["preparation"] == "domain_services", "Wrong service test request")
+        domains.check_edge(plan, req["edge"])
+        return sid
+    require(
+        fingerprint(req["edge"]) == fingerprint(plan.edge(sid))
         and req["preparation"] == bridge.preparation(plan, sid),
         "Unexpected lab request",
     )
@@ -52,6 +60,8 @@ def check_request(req):
 
 
 def proof_fields(req):
+    if req["protocol"] == domains.PROTOCOL:
+        return domains.FIELDS
     # One independent clean installation per matrix, alongside the 1272 case.
     fields = {"seal", "state_sha256", "identity_sha256"}
     if req["edge"]["source"]["target_release_sequence"] == 1272:
@@ -210,8 +220,6 @@ def boundary():
         and platform.machine() == "x86_64"
         and subprocess.check_output(["systemd-detect-virt", "--vm"], timeout=5).strip() == b"kvm"
         and {n.name for n in Path("/sys/class/net").iterdir()} == {"lo"}
-        and not Path("/etc/clientflow").exists()
-        and not Path("/opt/clientflow").exists()
         and stat.S_ISCHR(CHANNEL.stat().st_mode),
         "Expected blank networkless guest",
     )
@@ -219,6 +227,14 @@ def boundary():
     require(0 < len(raw) <= 16384, "Unexpected request size")
     req = json.loads(raw, object_pairs_hook=unique_pairs)
     check_request(req)
+    installed = req["protocol"] == domains.PROTOCOL and BEFORE.is_file()
+    for path in (Path("/etc/clientflow"), Path("/opt/clientflow")):
+        require(
+            (path.is_dir() and not path.is_symlink() and path.stat().st_uid == 0)
+            if installed
+            else not os.path.lexists(path),
+            "Unexpected guest installation",
+        )
     require(
         req["uuid"] == Path("/sys/class/dmi/id/product_uuid").read_text().strip().lower()
         and req["kit_sha256"] == (ROOT / "kit.sha256").read_text().strip(),
@@ -265,20 +281,23 @@ def supervise():
                 check_media(ROOT / (name + ".tar"), req["edge"][name])
             emit(req, "verified_media")
         print("CF_RUNNING_" + phase, flush=True)
-        result = subprocess.run(
-            ["/usr/bin/python3", "-IB", str(Path(__file__).resolve()), phase],
-            input=json.dumps(req).encode(),
-            env=ENV,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=810,
-            user=65534,
-            group=65534,
-            extra_groups=(),
-            cwd=WORK,
-            check=True,
-        )
-        proof = json.loads(result.stdout, object_pairs_hook=unique_pairs)
+        if req["protocol"] == domains.PROTOCOL:
+            proof = domains.exercise(req, phase)
+        else:
+            result = subprocess.run(
+                ["/usr/bin/python3", "-IB", str(Path(__file__).resolve()), phase],
+                input=json.dumps(req).encode(),
+                env=ENV,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=810,
+                user=65534,
+                group=65534,
+                extra_groups=(),
+                cwd=WORK,
+                check=True,
+            )
+            proof = json.loads(result.stdout, object_pairs_hook=unique_pairs)
         require(
             set(proof) == proof_fields(req) and all(DIGEST.fullmatch(v) for v in proof.values()),
             "Malformed observation",
@@ -299,11 +318,17 @@ def supervise():
     except Exception as error:
         import traceback
 
-        stderr = (getattr(error, "stderr", None) or b"").decode(errors="replace")
+        stderr = getattr(error, "stderr", None) or ""
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode(errors="replace")
         frames = re.findall(r'File "[^"]*/([a-zA-Z0-9_]+\.py)", line (\d+)', stderr)
         classes = re.findall(r"\b([A-Za-z]+Error|RegistryDenied):", stderr)
         phases = re.findall(r"CF_PHASE_(source|stage|recover|rebooted|fresh)", stderr)
-        traceback.print_exc()
+        if req["protocol"] == domains.PROTOCOL:
+            phases = domains.STEPS
+            frames = [(Path(f.filename).name, f.lineno) for f in traceback.extract_tb(error.__traceback__)]
+        else:
+            traceback.print_exc()
         print("CF_PROOF_ERROR_" + type(error).__name__, flush=True)
         emit(
             req,
@@ -312,7 +337,7 @@ def supervise():
             code=type(error).__name__,
             frames=frames[-14:],
             exceptions=classes[-8:],
-            steps=phases[-5:],
+            steps=phases[-10:],
             line=traceback.extract_tb(error.__traceback__)[-1].lineno,
         )
         subprocess.run(["systemctl", "poweroff", "--no-block"], check=True, timeout=20)

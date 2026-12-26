@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -152,6 +153,56 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="") as tmp:
 """
 
 
+def server_preparation(archive, reference, source):
+    """Use a file-backed transport to exercise reconstruction, never publication."""
+    from clientflow_release import transaction as tx
+    from clientflow_release.local_retention import _digest
+    from clientflow_release.server_rollback_stage import prepare_server_candidate
+    from scripts.clientflow_legacy_preparation import match
+
+    target = lab.matrix().target
+    require(
+        reference["snapshot"] == target and reference["downloaded_bytes_verified"] is True,
+        "Unverified rollback reference",
+    )
+    lab.domains.check_edge(lab.matrix(), dict(source=target, target=source))
+    doc = dict(
+        schema_version=2,
+        installation_source="server",
+        rollback_authorized=False,
+        source=source,
+        target=target,
+        target_manifest_sha256=reference["manifest_sha256"],
+        target_source_tree_sha256=reference["source_tree_sha256"],
+    )
+    operation = dict(request=doc, request_sha256=_digest(doc))
+
+    class Media:
+        def download_rollback_artifact(self, request, output):
+            require(request == operation, "Unexpected rollback request")
+            with archive.open("rb") as stream:
+                shutil.copyfileobj(stream, output)
+            return historical.sha256_file(archive)
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="") as workspace:
+        with prepare_server_candidate(Media(), operation, private_workspace=workspace) as (root, record):
+            match(record, target)
+            seal = tx._verify_prepared_runtime_seal(root, record)
+        require(not list(Path(workspace).iterdir()), "Server candidate left behind")
+    return dict(
+        request_sha256=operation["request_sha256"],
+        source=source["target_release_id"],
+        source_bundle_sha256=source["bundle_sha256"],
+        target=target["target_release_id"],
+        manifest_sha256=doc["target_manifest_sha256"],
+        source_tree_sha256=doc["target_source_tree_sha256"],
+        prepared_runtime_sha256=seal,
+        transport="offline",
+        rollback_authorized=False,
+        activated=False,
+    )
+
+
 def replay(directory, lane):
     plan = lab.matrix()
     version, spec = contract.identity(ROOT)
@@ -171,8 +222,13 @@ def replay(directory, lane):
         candidate, installer, bundle, target, snapshot = build(
             Path(tmp), media / (plan.target_id + ".tar"), plan, commit, version, sequence
         )
+        if lane == 2:
+            # One extra NIC-less VM on a five-source lane, inside envelope lifetime.
+            lab.service_guest(directory, snapshot, bundle, refs[plan.target_id])
         fresh = None
         if lane == lab.LANES - 1:
+            rollback = server_preparation(media / (plan.target_id + ".tar"), refs[plan.target_id], snapshot)
+            print("PR_ROLLBACK_PREPARATION=" + json.dumps(rollback, sort_keys=True), flush=True)
             fresh = subprocess.check_output(
                 [sys.executable, "-IB", "-c", FRESH, str(installer), str(bundle), str(ROOT)],
                 input=json.dumps(snapshot),
