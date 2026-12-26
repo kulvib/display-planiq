@@ -133,7 +133,7 @@ def endpoint_ready():
 
 
 def recovery_matrix(build, matrices, head, now):
-    """One explicit dispatch with its own immutable journal, never a cron retry."""
+    """Advance a verified retry internally. Keep selected()'s False for pending work."""
     require(build["id"] == gate.RECOVERY_BUILD and build["head_sha"] == gate.RECOVERY_SOURCE
             and gate.matrix.git(ROOT, "rev-parse", head + ":" + gate.VERIFIER_PATH) == gate.REVIEWED_VERIFIER,
             "Recovery source differs")
@@ -146,10 +146,11 @@ def recovery_matrix(build, matrices, head, now):
                 and retry["event"] == "workflow_dispatch" and type(retry["run_attempt"]) is int
                 and retry["run_attempt"] == 1, "Unexpected recovery matrix")
         result = selected(later, gate.MATRIX, {"workflow_dispatch"})
-        if result:
-            gate.require_recovered_matrix(gate.RECOVERY_SOURCE, retry["head_sha"], retry["id"],
-                                          build["id"], gate.RECOVERY_CANDIDATE)
-        return result
+        if result is False:
+            return False
+        gate.require_recovered_matrix(gate.RECOVERY_SOURCE, retry["head_sha"], retry["id"],
+                                      build["id"], gate.RECOVERY_CANDIDATE)
+        return after_matrix(gate.RECOVERY_SOURCE, result, head, now)
     if os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch":
         return "WAIT_EXPLICIT_1274_RECOVERY"
     gate.require_failed_matrix()
@@ -171,15 +172,19 @@ def advance(head, rid, now):
     matrix_events = {"workflow_run", "workflow_dispatch"}
     matrices = in_scope(inventory(gate.MATRIX, matrix_events), source, head)
     if rid == gate.RECOVERY_RID and source == gate.RECOVERY_SOURCE:
-        matrix = recovery_matrix(build, matrices, head, now)
-        if isinstance(matrix, (dict, str)):
-            return matrix
-    else:
-        matrix = selected(matrices, gate.MATRIX, matrix_events)
+        result = recovery_matrix(build, matrices, head, now)
+        return "WAIT_MATRIX" if result is False else result
+    matrix = selected(matrices, gate.MATRIX, matrix_events)
     if matrix is None:
         return dispatch(gate.MATRIX, {"build_run_id": build["id"]}, head, build, now)
     if matrix is False:
         return "WAIT_MATRIX"
+    return after_matrix(source, matrix, head, now)
+
+
+def after_matrix(source, matrix, head, now):
+    """Both ordinary and recovered evidence must pass the same downstream checks."""
+    matrix_events = {"workflow_run", "workflow_dispatch"}
     require(gate.artifact_source(matrix["id"], "clientflow-candidate-preparation-") == source,
             "Matrix artifact is not bound to current candidate")
 
