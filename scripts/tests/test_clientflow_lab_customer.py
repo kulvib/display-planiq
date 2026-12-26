@@ -213,3 +213,26 @@ def test_coloured_installer_failure_does_not_log_authority(monkeypatch):
         ]
     )
     assert "TEST" not in str(lines) and "private" not in str(lines)
+
+
+def test_snapshot_install_is_exact_and_unambiguous():
+    from scripts.clientflow_lab_graphics import snapshot_versions, package_diagnostics
+
+    entry = (
+        "Package: example-1.0+lib\nVersion: 1:3.2~rc-1ubuntu1.4\nArchitecture: amd64\n"
+    )
+    assert snapshot_versions(entry, 1) == {"example-1.0+lib": "1:3.2~rc-1ubuntu1.4"}
+    for index in (
+        entry + "\n" + entry,
+        entry.replace("example", "--option"),
+        entry.replace("1:3.2", "1: 3.2"),
+    ):
+        with pytest.raises(ValueError):
+            snapshot_versions(index, 1)
+    with pytest.raises(ValueError):
+        snapshot_versions(entry, 2)
+    tags = []
+    package_diagnostics(
+        b"1 downgraded, 0 to remove\nInst linux-image [old] (new)\n", tags.append
+    )
+    assert tags == ["plan_downgraded_1", "plan_to_remove_0", "Inst_linux_image"]

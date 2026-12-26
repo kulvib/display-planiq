@@ -187,6 +187,35 @@ def prepare(directory, cloud, chrome, *, customer=False):
         print(("PR_CUSTOMER_MEDIA=" if customer else "PR_GNOME_MEDIA=") + inventory(dest), flush=True)
 
 
+def snapshot_versions(index, count):
+    """Select the exact indexed versions, never interpret fields as APT switches."""
+    versions = {}
+    for entry in index.strip().split("\n\n"):
+        names = re.findall(r"^Package: ([a-z0-9][a-z0-9.+-]+)$", entry, re.M)
+        values = re.findall(r"^Version: ([0-9][a-zA-Z0-9.+:~-]*)$", entry, re.M)
+        require(
+            len(names) == len(values) == 1 and names[0] not in versions,
+            "Ambiguous desktop version",
+        )
+        versions[names[0]] = values[0]
+    require(len(versions) == count > 0, "Incomplete desktop snapshot")
+    return versions
+
+
+def package_diagnostics(output, mark):
+    # This is the pre-enrollment simulation. Only package names, counts
+    # and fixed categories, never process output, reach the host.
+    for key in ("downgraded", "upgraded", "newly installed", "to remove"):
+        for count in re.findall(rb"\b(\d+) " + key.encode() + rb"\b", output):
+            mark("plan_" + key.replace(" ", "_") + "_" + count.decode()[:5])
+    if b"without --allow-downgrades" in output:
+        mark("downgrade_refused")
+    for action, name in re.findall(rb"^(Inst|Remv) ([a-z0-9.+-]+) ", output, re.M)[:8]:
+        mark(action.decode() + "_" + re.sub("[.+-]", "_", name.decode())[:40])
+    for name in re.findall(rb"^E: (?:Package )?([a-z0-9][a-z0-9.+-]+) ", output, re.M)[:3]:
+        mark("apt_error_" + re.sub("[.+-]", "_", name.decode())[:40])
+
+
 def provision(expected, mark, *, api=None):
     # Called only by the verified first-boot service supervisor. Mount the
     # read-only ISO again, verify the entire package set before invoking dpkg.
@@ -202,23 +231,30 @@ def provision(expected, mark, *, api=None):
             from scripts.clientflow_lab_customer import repository
 
             repository(seed, api)
+            # Use the same signed file source for provisioning and all later
+            # customer APT transactions. Local .deb arguments are a different
+            # APT source and can change the solver's view of installed packages.
+            versions = snapshot_versions(
+                Path("/var/local/cf-ubuntu/Packages").read_text(), len(list(media.iterdir()))
+            )
+            requested = [f"{name}={version}" for name, version in sorted(versions.items())]
+            options = []
+        else:
+            requested = sorted(media.iterdir())
+            options = ["-o", "Dir::Etc::sourcelist=/dev/null", "-o", "Dir::Etc::sourceparts=-"]
         mark("desktop_packages")
-        # No repository indexes, remote sources, recommendations, service
-        # environment or package removals in the disposable guest.
+        # No remote sources, recommendations or removals.
         result = subprocess.run(
             [
                 "/usr/bin/apt-get",
-                "-o",
-                "Dir::Etc::sourcelist=/dev/null",
-                "-o",
-                "Dir::Etc::sourceparts=-",
+                *options,
                 "-o",
                 "Dpkg::Options::=--force-confold",
                 "--no-install-recommends",
                 "--no-remove",
                 "-qy",
                 "install",
-                *sorted(media.iterdir()),
+                *requested,
             ],
             capture_output=True,
             timeout=480,
@@ -231,10 +267,24 @@ def provision(expected, mark, *, api=None):
             ),
         )
         if result.returncode:
+            package_diagnostics(result.stdout + result.stderr, mark)
+            if api:
+                from scripts.clientflow_lab_customer import terminal_diagnostics
+                terminal_diagnostics(result.stdout + result.stderr)
             for name in re.findall(
                 rb"(?:Setting up |Unpacking |E: Package )([a-z0-9-]+)", result.stdout + result.stderr
             )[-3:]:
                 mark("apt_" + name.decode().replace("-", "_")[:32])
             result.check_returncode()
+        if api:
+            rows = subprocess.check_output(
+                ["dpkg-query", "-W", "-f=${Package}=${Version} ${Status}\n", *sorted(versions)],
+                text=True, timeout=30,
+            )
+            require(
+                set(rows.splitlines()) == {item + " install ok installed" for item in requested},
+                "Desktop differs from signed snapshot",
+            )
+            mark("verified_snapshot")
     finally:
         subprocess.run(["umount", seed], check=True, timeout=15)

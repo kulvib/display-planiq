@@ -617,6 +617,20 @@ def enroll(req):
         ):
             mark("desktop_" + args[-1].strip("-") + "_" + str(result.returncode))
             terminal_diagnostics(result.stderr + result.stdout)
+            clientflow_lab_graphics.package_diagnostics(
+                result.stdout + result.stderr, mark
+            )
+            if args[-1] == "upgrade":
+                plan = subprocess.run(
+                    ["apt-get", "-s", "--with-new-pkgs", "upgrade"],
+                    capture_output=True,
+                    timeout=120,
+                    env=dict(PATH="/usr/sbin:/usr/bin:/sbin:/bin", LANG="C.UTF-8"),
+                )
+                clientflow_lab_graphics.package_diagnostics(
+                    plan.stdout + plan.stderr, mark
+                )
+            raise RuntimeError("Unhealthy desktop snapshot before customer claim")
     network()
     setup_api(req)
     mark("factory")
