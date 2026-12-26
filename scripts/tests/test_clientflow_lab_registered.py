@@ -160,3 +160,189 @@ def test_closed_rotation_and_server_precedence(monkeypatch):
     monkeypatch.setattr(policy, "REVIEWED_SERVER_PAIRS", {pair})
     assert policy.permits(plan.target, target, "server", plan.retained)
     assert not policy.permits(plan.target, dict(target, bundle_sha256="b" * 64), "server", plan.retained)
+
+
+def test_bridge_is_rechecked_against_locked_predecessor_after_loading_successor(monkeypatch):
+    from service1 import clientflow_distribution as distribution
+    from service1 import clientflow_release_security_policy as security
+
+    old = load_registry()
+    monkeypatch.setattr(distribution, "load_registry", lambda: pytest.fail("Loaded successor instead"))
+    assert protected_bridges(old) == {INTERMEDIATE}
+    actual = security.read_release_security_policy()
+    monkeypatch.setattr(
+        security,
+        "read_release_security_policy",
+        lambda: dict(actual, revoked_release_ids=[INTERMEDIATE]),
+    )
+    with pytest.raises(ValueError):
+        protected_bridges(old)
+
+
+def test_closed_successor_rotation_rechecks_bridge_and_every_client(monkeypatch):
+    """Synthetic successor only. Exercise the real prior registry and both planner boundaries."""
+    from service1 import clientflow_distribution as distribution
+    from service1 import clientflow_fleet_successor_planning as fleet
+    from service1.clientflow_managed_release_registry import closed_managed_catalog, release_record
+    from service1.clientflow_rollback_archive_reference import load_reference
+    from service1.clientflow_release_security_policy import read_release_security_policy
+
+    old, plan = load_registry(), lab.matrix()
+    stable = plan.target_id
+    incoming = "clientflow-1.4.24-seq-1274"
+    source = release_record(old, stable)
+    snap = dict(
+        plan.target,
+        target_version="1.4.24",
+        target_release_sequence=1274,
+        target_release_id=incoming,
+        release_approval_reference="TEST-ONLY",
+        source_commit="d" * 40,
+        bundle_sha256="b" * 64,
+        release_candidate_sha256="c" * 64,
+    )
+    candidate = dict(
+        snapshot=snap,
+        release=dict(
+            source["release"],
+            version="1.4.24",
+            max_current_version="1.4.23",
+            release_id=incoming,
+            revision=incoming,
+            release_sequence=1274,
+        ),
+        approval=dict(approval_run_id=1, github_release_tag="TEST-ONLY", installer_sha256="a" * 64),
+    )
+    rows = load_reference(old)["verified"] + [
+        dict(
+            snapshot=snap,
+            approval_run_id=1,
+            asset_id=1,
+            github_release_id=1,
+            tag="TEST-ONLY",
+            manifest_sha256="1" * 64,
+            source_tree_sha256="2" * 64,
+            downloaded_bytes_verified=True,
+        )
+    ]
+    supported = {**plan.sources, stable: plan.target}
+    pairs = [
+        dict(
+            source_release_id=rid,
+            source_bundle_sha256=s["bundle_sha256"],
+            source_commit=s["source_commit"],
+            candidate_id=incoming,
+            candidate_sha256=snap["release_candidate_sha256"],
+            status="PASS",
+            activation_verified=False,
+            direct_forward_certified=False,
+            **dict.fromkeys(fleet.MATRIX_PASS, True),
+        )
+        for rid, s in supported.items()
+    ]
+    control = dict(
+        stable_release_id=stable,
+        stable_bundle_sha256=plan.target["bundle_sha256"],
+        revision=plan.revision + 1,
+        cutover_enabled=False,
+        fleet_open=False,
+        fresh_install_open=False,
+    )
+    clients = dict(enumerate(supported, 1))
+    db = dict(
+        database_snapshot_complete=True,
+        blockers=[],
+        required_artifacts=[stable],
+        stable_release_id=stable,
+        control_revision=control["revision"],
+        retained_contract=sorted(plan.retained),
+        clients={
+            cid: dict(release_id=rid, online=False, evidence="durable_installation")
+            for cid, rid in clients.items()
+        },
+    )
+    survey = dict(
+        installed=clients,
+        installed_high_water={
+            cid: supported[rid]["target_release_sequence"] for cid, rid in clients.items()
+        },
+        trusted_collection_required=True,
+        rotation_authorized=False,
+        deletion_authorized=False,
+    )
+    shared = dict(
+        database=db,
+        survey=survey,
+        security_policy=read_release_security_policy(),
+        available_bytes=snap["bundle_size"] + fleet.RESERVE,
+    )
+
+    def compile_plan():
+        return fleet.compile_closed_successor(
+            old,
+            catalog=closed_managed_catalog(old, stable),
+            control=control,
+            candidate=candidate,
+            archive_rows=rows,
+            verified_render={rid: supported[rid] for rid in plan.retained},
+            preparation_pairs=pairs,
+            **shared,
+        )
+
+    result = compile_plan()
+    assert result["after"] == [INTERMEDIATE, stable, incoming]
+    assert result["outgoing"] == "clientflow-1.4.22-seq-1272"
+    assert not result["rotation_authorized"] and not result["deletion_authorized"]
+    monkeypatch.setattr(distribution, "load_registry", lambda: result["registry_draft"])
+
+    def revalidate():
+        return fleet.validate_live_fleet_dependencies(
+            old,
+            result,
+            verified_archive={rid: supported[rid] for rid in plan.retained} | {incoming: snap},
+            **shared,
+        )
+
+    assert revalidate()["fleet_count"] == 23
+    db["required_artifacts"].append(result["outgoing"])
+    with pytest.raises(ValueError, match="Protected"):
+        compile_plan()
+    with pytest.raises(ValueError, match="Protected"):
+        revalidate()
+
+
+def test_remote_desktop_blocking_start_is_single_use_and_bound_to_boot(tmp_path):
+    import sys
+    from pathlib import Path
+    from scripts.clientflow_lab_registered import LegacyStatus
+
+    plan = lab.matrix()
+    src = plan.sources[INTERMEDIATE]
+    release = tmp_path / INTERMEDIATE
+    (release / "runtime/bin").mkdir(parents=True)
+    (release / "runtime/bin/python").symlink_to(sys.executable)
+    gate = LegacyStatus([src, plan.target], release)
+    path = "/api/remote-desktop-agent/clients/424242/status"
+    report = dict(
+        schema_version=1,
+        boot_id=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+        observed_state="online",
+        status_payload={},
+    )
+    credential = str(uuid.uuid4())
+    grant = gate.issue(credential)
+    assert grant["credential_id"] == credential and grant["domain"] == "remote_desktop"
+    token = "Bearer " + grant["access_token"]
+    assert gate.issue(credential) is None
+    for args in [
+        (path, "Bearer incorrect", report),
+        (path, token, dict(report, boot_id=str(uuid.uuid4()))),
+        (path.replace("status", "control"), token, report),
+    ]:
+        with pytest.raises(ValueError):
+            gate.accept(*args)
+    gate.accept(path, token, report)
+    assert gate.received == [INTERMEDIATE] and gate.issue(credential) is None
+    with pytest.raises(ValueError):
+        gate.accept(path, token, report)
+    assert LegacyStatus([plan.target], release).issue(credential) is None

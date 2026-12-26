@@ -191,6 +191,12 @@ token grants and a virtual GNOME Wayland seat. Check active release, exact
 installed history, high-water mark, 14 services, 10–13 sockets, six domain
 requests and the display service's GUI process on every stop and after reboot.
 
+Releases 1250–1255 (excluding 1253) block Remote Desktop startup on the
+first online status PUT. The loopback server accepts one boot-bound, single-use
+status token per such start, including the four intermediate stops. These nine
+acknowledgments are not desktop sessions. There is no remote-control grant.
+An agent restart, replay or missing acknowledgment fails the check.
+
 The 18 direct and four two-leg paths give 26 transitions and 70 observations.
 The four pre-seal predecessors must use separate operation IDs via 1255.
 Recompute the next step from settled state. No pre-pruning, partial path or

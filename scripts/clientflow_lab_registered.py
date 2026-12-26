@@ -4,7 +4,12 @@ Use the reviewed transaction implementation with the actual released bundles.
 The historical transport and interrupt/retry tests remain independent.
 """
 
+import hmac
 import json
+from pathlib import Path
+import subprocess
+import threading
+import time
 import re
 import uuid
 
@@ -41,6 +46,7 @@ def schedule(req):
             services=14,
             sockets=sockets(row["target_release_sequence"]),
             agents=6,
+            legacy_status=int(row["target_release_sequence"] < 1256),
         )
         for row in [*route, route[-1]]
     ]
@@ -64,6 +70,90 @@ def check(req):
         and ("delivery" not in req or meta["commit"] == req["delivery"]["commit"]),
         "Wrong registered path",
     )
+
+
+class LegacyStatus:
+    """One disposable HTTPS PUT for each historical blocking RD startup.
+
+    Releases before 1256 report online before starting their retry loop.
+    No token is valid on a control channel or another release. Even inside
+    this guest, only the exact, unconsumed token can acknowledge a status.
+    """
+
+    def __init__(self, path, active=Path("/opt/clientflow/active")):
+        self.active = active
+        self.pending = [
+            row["target_release_id"] for row in path if row["target_release_sequence"] < 1256
+        ]
+        self.received = []
+        self.lock = threading.Lock()
+        self.token = None
+        self.until = 0
+
+    def issue(self, credential_id):
+        from scripts.clientflow_lab_install import ISSUER
+
+        with self.lock:
+            if (
+                not self.pending
+                or self.token
+                or self.active.resolve(strict=True).name != self.pending[0]
+            ):
+                return None
+            now = int(time.time())
+            domain = "remote_desktop"
+            common = dict(
+                client_id=424242,
+                credential_id=credential_id,
+                domain=domain,
+                scope="clientflow:" + domain,
+                token_version=1,
+            )
+            audience = "clientflow-domain:" + domain
+            self.until = now + 20
+            claims = dict(
+                common,
+                iss=ISSUER,
+                aud=audience,
+                sub=f"client:424242:{credential_id}",
+                iat=now,
+                nbf=now,
+                exp=self.until,
+                principal="client_domain",
+                jti=str(uuid.uuid4()),
+            )
+            # Use the verified release's JWT library. No persistent signing key.
+            self.token = subprocess.check_output(
+                [
+                    str(self.active / "runtime/bin/python"),
+                    "-IB",
+                    "-c",
+                    "import json,jwt,secrets,sys; print(jwt.encode(json.load(sys.stdin),secrets.token_bytes(32),algorithm='HS256'))",
+                ],
+                input=json.dumps(claims),
+                text=True,
+                timeout=5,
+            ).strip()
+            return dict(
+                common, issuer=ISSUER, audience=audience, access_token=self.token, token_type="bearer"
+            )
+
+    def accept(self, route, auth, body):
+        with self.lock:
+            require(
+                route == "/api/remote-desktop-agent/clients/424242/status"
+                and self.token
+                and time.time() < self.until
+                and hmac.compare_digest(auth, "Bearer " + self.token)
+                and self.active.resolve(strict=True).name == self.pending[0]
+                and body["boot_id"] == Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+                and body["schema_version"] == 1
+                and body["observed_state"] == "online"
+                and isinstance(body["status_payload"], dict),
+                "Wrong legacy startup status",
+            )
+            self.token = None
+            self.received.append(self.pending.pop(0))
 
 
 def observe(req, phase):
@@ -139,7 +229,8 @@ def observe(req, phase):
         )
 
     identity = registration()
-    with domains.listener(ROOT, url, expected, approval=approval) as events:
+    startup = LegacyStatus(path if first else [])
+    with domains.listener(ROOT, url, expected, approval=approval, startup=startup) as events:
         seat.setup(first)
 
         def verify(index):
@@ -151,6 +242,19 @@ def observe(req, phase):
             units = domains.unit_scope(tx, release, socket_count=count)
             tx._health_check(layout, rid, timeout=150)
             invocations = domains.observe(units, events, socket_count=count)
+            require(
+                startup.received
+                == (
+                    [
+                        row["target_release_id"]
+                        for row in path[: index + 1]
+                        if row["target_release_sequence"] < 1256
+                    ]
+                    if first
+                    else []
+                ),
+                "Missing legacy startup status",
+            )
             seat.verify_gui(release)
             state = tx.load_state(layout)
             require(

@@ -179,13 +179,33 @@ def matches(path, body, expected):
 
 
 @contextmanager
-def listener(work, url, expected, *, approval=None):
+def listener(work, url, expected, *, approval=None, startup=None):
     events = {k: threading.Event() for k in AGENTS}
     rejected = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
+
+        def reply(self, body):
+            raw = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_PUT(self):
+            try:
+                n = int(self.headers["Content-Length"])
+                require(startup is not None and 0 < n <= 8192, "Unrequested status")
+                startup.accept(
+                    self.path, self.headers.get("Authorization", ""), json.loads(self.rfile.read(n))
+                )
+                self.reply({"ok": True})
+            except Exception:
+                rejected.set()
+                self.send_error(403)
 
         def do_POST(self):
             try:
@@ -220,6 +240,11 @@ def listener(work, url, expected, *, approval=None):
                     self.end_headers()
                     self.wfile.write(raw)
                     return
+                if startup is not None and body["domain"] == "remote_desktop":
+                    grant = startup.issue(body["credential_id"])
+                    if grant is not None:
+                        self.reply(grant)
+                        return
                 events[body["domain"]].set()
             except Exception:
                 rejected.set()
@@ -293,6 +318,8 @@ def observe(units, events, timeout=150, *, socket_count=13):
         )
         props = dict(line.split("=", 1) for line in values.splitlines())
         pid = int(props["MainPID"])
+        if props["NRestarts"] != "0" or props["SubState"] != "running" or props["Result"] != "success":
+            failure_details(name)
         require(
             props["ActiveState"] == "active"
             and props["SubState"] == "running"
@@ -354,7 +381,9 @@ def registered_gui(user, release, units, events, invocations):
         text=True,
     )
     if proc.returncode:
-        for line in re.findall(r'File "[^"]*/clientflow_lab_desktop.py", line ([0-9]+)', proc.stderr)[-5:]:
+        for line in re.findall(r'File "[^"]*/clientflow_lab_desktop.py", line ([0-9]+)', proc.stderr)[
+            -5:
+        ]:
             mark("gui_line_" + line)
         proc.check_returncode()
     require(
@@ -522,7 +551,9 @@ def exercise(req, phase):
             events["status"].clear()
             command("systemctl", "start", AGENTS["status"])
             restored = observe(unit_scope(tx, layout.releases / PR_ID), events)
-            require([k for k in AGENTS if current[k] != restored[k]] == ["status"], "Wrong restart scope")
+            require(
+                [k for k in AGENTS if current[k] != restored[k]] == ["status"], "Wrong restart scope"
+            )
         elif phase == "recovery":
             mark("verify_first_boot")
             require(tx.install_coordinator.snapshot() == bound, "Lost deployment")

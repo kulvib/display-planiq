@@ -335,7 +335,8 @@ def validate(proof, req, seen):
         case.update(
             registered_path=registered.schedule(req),
             systemd_transaction=True,
-            runtime_token_grants=0,
+            runtime_token_grants=sum(s["legacy_status"] for s in registered.schedule(req)),
+            legacy_status_only=True,
             synthetic_approval=True,
             logind_wayland=True,
         )

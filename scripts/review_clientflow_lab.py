@@ -166,6 +166,7 @@ def review_services(plan, archives, routes, commit, seen, domain, customer):
     require(
         len(identities) == 44
         and len(observations) == 70
+        and sum(s["legacy_status"] for s in observations) == 9
         and all(len({a["proof"][key] for a in archives}) == 22 for key in lab.registered.FIELDS),
         "Reused credentials or incomplete service history",
     )
@@ -173,6 +174,7 @@ def review_services(plan, archives, routes, commit, seen, domain, customer):
         registered_service_paths=len(archives),
         registered_service_observations=len(observations),
         registered_transitions=len(observations) - 2 * len(archives),
+        disposable_legacy_status_puts=sum(s["legacy_status"] for s in observations),
         agent_checks=sum(entry["agents"] for entry in observations),
         service_checks=sum(entry["services"] for entry in observations),
         socket_checks=sum(entry["sockets"] for entry in observations),

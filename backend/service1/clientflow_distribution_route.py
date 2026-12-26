@@ -114,22 +114,28 @@ def select_transition(plan, sid, installed, *, active, highest, staged, busy, pe
 
 
 def protected_bridges(current):
-    """Keep the reviewed bridge during rotation even if all old clients are offline."""
+    """Use the locked predecessor even when the process has loaded the successor."""
+    from .clientflow_distribution import compile_matrix
     from .clientflow_distribution_seals import TARGET
-    from .clientflow_managed_release_registry import release_record
+    from .clientflow_release_security_policy import read_release_security_policy
 
     if current["active"]["target_release_id"] != TARGET:
         return set()
-    plan = matrix()
-    require(fingerprint(current) == plan.registry_sha256, "Unreviewed predecessor registry")
-    bridges = {
-        retained_route(plan, sid)["via"]["target_release_id"]
-        for sid, reason in review_matrix(plan).items()
-        if reason == MISSING
-    }
+    # review_matrix binds both input fingerprints to the exact reviewed set.
+    # retained_route() is for the running matrix and must not be used here.
+    plan = compile_matrix(current, read_release_security_policy())
+    coverage = review_matrix(plan)
     require(
-        bridges == {INTERMEDIATE}
-        and all(release_record(current, rid)["snapshot"] == plan.sources[rid] for rid in bridges),
+        INTERMEDIATE in plan.retained
+        and coverage[INTERMEDIATE] is None
+        and sum(reason == MISSING for reason in coverage.values()) == 4
+        and all(
+            plan.sources[sid]["target_release_sequence"]
+            < plan.sources[INTERMEDIATE]["target_release_sequence"]
+            < plan.target["target_release_sequence"]
+            for sid, reason in coverage.items()
+            if reason == MISSING
+        ),
         "Required intermediate is unavailable",
     )
-    return bridges
+    return {INTERMEDIATE}
