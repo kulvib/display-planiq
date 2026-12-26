@@ -168,6 +168,23 @@ def test_modes_must_agree_without_opening_closed_projection(ordinary):
         copy["projection"][key] = not projection[key]
         with pytest.raises(ValueError):
             dist.verify_mode(plan, **copy)
+    if ordinary:
+        control["fresh_install_open"] = projection["fresh_install_open"] = True
+        catalog["default_install_version"] = plan.target["target_version"]
+        catalog["retention_policy"]["max_installable_versions"] = 1
+        catalog["releases"][0].update(installable=True, install_modes=["fresh_install", "in_place_update"])
+        with pytest.raises(ValueError):
+            dist.verify_mode(plan, **args)
+        review = dict(operation="fresh_install", revision=revision, target=plan.target,
+                      registry_sha256=plan.registry_sha256, security_sha256=plan.security_sha256,
+                      catalog_sha256=fingerprint(catalog))
+        assert dist.verify_mode(plan, **args, fresh_review=review) == "ordinary_with_fresh_install"
+        for key in review:
+            with pytest.raises(ValueError):
+                dist.verify_mode(plan, **args, fresh_review={**review, key: None})
+        catalog["releases"][0]["installable"] = False
+        with pytest.raises(ValueError):
+            dist.verify_mode(plan, **args, fresh_review=review)
     assert original == json.loads((ROOT / "clientflow_release_catalog.json").read_bytes())
 
 
@@ -389,6 +406,10 @@ def test_closed_33_and_distribution_have_independent_verdicts():
         "missing_authenticated_direct_updates",
         "incomplete_live_recovery_coverage",
         "selected_rollback_review_required",
+        "ordinary_server_rollback_pair_missing",
+        "ordinary_local_rollback_pair_missing",
+        "ordinary_fresh_install_review_required",
+        "fresh_qualification_not_observed",
     }
     assert all(result[k] is False for k in dist.NO_GRANT)
     with pytest.raises(ValueError):
@@ -696,6 +717,8 @@ def test_closed_review_recomputes_each_deficit_and_rejects_replaced_paths():
     assert not result["production_authorized"]
     assert all(len(v) == 21 for v in result["outstanding_sources"].values())
     assert "missing_authenticated_direct_updates" in result["blockers"]
+    assert {"ordinary_server_rollback_pair_missing", "ordinary_local_rollback_pair_missing",
+            "ordinary_fresh_install_review_required", "fresh_qualification_not_observed"} <= set(result["blockers"])
     for change in (
         dict(authenticated_update_count=True),
         dict(live_recovery_count=22),

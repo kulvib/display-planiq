@@ -667,9 +667,10 @@ def test_managed_failed_restore_uses_existing_source_recovery_engine(tmp_path,mo
 
 
 
-@pytest.mark.parametrize("scenario", ["valid", "legacy", "bad_signature", "wrong_target",
+@pytest.mark.parametrize("scenario", ["valid", "valid_server", "missing_publication",
+                                      "changed_publication", "legacy", "bad_signature", "wrong_target",
                                       "wrong_highwater", "wrong_source_kind", "no_claim", "changed_digest"])
-def test_selected_managed_local_rollback_requires_exact_signed_claim(tmp_path, monkeypatch, scenario):
+def test_selected_managed_rollback_requires_exact_signed_claim(tmp_path, monkeypatch, scenario):
     from clientflow_release import install_coordinator, managed_rollback_preparation as prep
     from clientflow_release.local_retention import _digest
     layout, calls, payload, sign = setup(tmp_path, monkeypatch)
@@ -690,6 +691,21 @@ def test_selected_managed_local_rollback_requires_exact_signed_claim(tmp_path, m
            "source": {"target_release_id": CURRENT, "target_release_sequence": 1241},
            "target": {"target_release_id": intermediate if scenario == "wrong_target" else PREVIOUS,
                       "target_release_sequence": 1239, "release_approval_reference": APPROVAL}}
+    server = scenario in {"valid_server", "missing_publication", "changed_publication"}
+    if server:
+        from clientflow_release.server_rollback_publication import _snapshot
+        record = state["installed"][PREVIOUS]
+        record.update(version="1.3.38", bundle_size=1234, release_approval_reference=APPROVAL,
+                      manifest_sha256="d"*64, source_commit="e"*40, release_candidate_sha256="f"*64,
+                      prepared_runtime_sha256="1"*64)
+        doc.update(installation_source="server", target=_snapshot(PREVIOUS, record),
+                   inventory_sha256="2"*64, target_manifest_sha256=record["manifest_sha256"],
+                   target_source_tree_sha256="3"*64)
+        if scenario != "missing_publication":
+            state["history"].append(dict(event="server_rollback_prepared", operation_id=opid,
+                request_sha256=_digest(doc) if scenario != "changed_publication" else "0"*64,
+                release_id=PREVIOUS, prepared_runtime_sha256=record["prepared_runtime_sha256"]))
+        transaction.save_state(layout, state)
     operation = {"request": doc, "request_sha256": "0"*64 if scenario == "changed_digest" else _digest(doc)}
     prep._save(layout, {"operation": operation, "cancellation": None})
     root = prep._root(layout)
@@ -704,7 +720,7 @@ def test_selected_managed_local_rollback_requires_exact_signed_claim(tmp_path, m
     def run():
         return transaction.rollback_release(release_id=PREVIOUS, expected_release_approval_reference=APPROVAL,
             reason=REASON, permit_file=token, layout=layout, managed_operation_id=opid)
-    if scenario != "valid":
+    if scenario not in {"valid", "valid_server"}:
         with pytest.raises(transaction.TransactionError):
             run()
         assert transaction.load_state(layout) == before

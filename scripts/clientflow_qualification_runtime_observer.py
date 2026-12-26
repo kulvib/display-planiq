@@ -124,7 +124,7 @@ def summarize(report, *, runtime_commit, release):
 
 
 
-def observe_runtime(*, distribution=False):
+def observe_runtime(*, distribution=False, fresh_client=None):
     from sqlalchemy import text
     from sqlmodel import Session, select
     from service1.db import engine, IS_PRODUCTION
@@ -142,6 +142,16 @@ def observe_runtime(*, distribution=False):
     if (ROOT != Path("/opt/display") or not IS_PRODUCTION or engine.dialect.name != "postgresql"
             or not Path("/run/display-postgres").is_dir() or not re.fullmatch(r"[a-f0-9]{40}", deployed)):
         raise ValueError("Unexpected qualification runtime")
+    if fresh_client is not None:
+        from service1.clientflow_fresh_qualification import review
+        with engine.begin() as conn:
+            conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+            conn.execute(text("SET LOCAL statement_timeout = '10s'"))
+            conn.execute(text("SET LOCAL lock_timeout = '2s'"))
+            if distribution or conn.execute(text("SHOW transaction_read_only")).scalar_one() != "on":
+                raise ValueError("Separate read-only enrollment review required")
+            with Session(bind=conn, autoflush=False) as session:
+                return dict(review(session, fresh_client, now=datetime.now(timezone.utc)), runtime_commit=deployed)
     registry = managed.load_registry()
     from service1.clientflow_fleet_review_chain import reviewed_chain, is_chain_extension
     from service1.clientflow_closed_correction_transaction import filesystem_plan
@@ -273,9 +283,14 @@ def observe_runtime(*, distribution=False):
 
 
 def main():
-    if sys.argv[1:] not in (["--observe-runtime"], ["--distribution-review"]):
+    fresh = (len(sys.argv) == 3 and sys.argv[1] == "--fresh-review"
+             and re.fullmatch(r"[1-9][0-9]{0,8}", sys.argv[2]))
+    if not fresh and sys.argv[1:] not in (["--observe-runtime"], ["--distribution-review"]):
         return 2
     try:
+        if fresh:
+            print(json.dumps(observe_runtime(fresh_client=int(sys.argv[2])), sort_keys=True))
+            return 3  # identity alone cannot satisfy qualification
         review = sys.argv[1:] == ["--distribution-review"]
         result = observe_runtime(distribution=True) if review else observe_runtime()
         print(json.dumps(result, sort_keys=True))

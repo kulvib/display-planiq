@@ -347,6 +347,10 @@ def exercise(base, target, bundle, phase, probe):
     if phase == "prepare":
         layout.root.mkdir(mode=0o700)
         install(layout, target, bundle, base, probe)
+    return verify_installed(layout, target, probe)
+
+
+def verify_installed(layout, target, probe):
     rid = target["target_release_id"]
     state = tx.load_state(layout)
     match(state["installed"][rid], target)

@@ -108,3 +108,19 @@ Each case has a temporary overlay, read-only target, fresh request and local TLS
 ## Stop conditions
 
 Keep distribution, fresh installation and selected rollback closed while any required evidence is absent. In particular, the current one-exercise-per-target guard and three retained releases cannot independently qualify the other 21 historical paths on Viborg1. Do not reset the client or loosen those guards. Require separately reviewed evidence and authority before changing the protocol, signing pairs or exposing ordinary operation. Stop if a new observation regresses, including calendar, or the release, inventory or commit changes. No polling, paid workers, workflow dispatch or new database schema are required by this package.
+
+## I676 · PR candidate and independent fresh enrollment
+
+The 1.4.24 / 1274 source includes the resumable installer fix. Revision 24 and the approved 1273 target remain unchanged. The four public archive jobs reuse the verified 1273 platform files. Each job checks every input against the platform lock, rebuilds the wheel and installer at the PR merge commit and creates a short-lived CI-only envelope. No build output is uploaded. Compare all four PR_CANDIDATE_LANE records. Require identical commit, candidate and envelope hashes, 23 distinct PR_ARCHIVE_PAIR successes from 1250 through 1273 excluding archived 1253, and one packaged installation observation. Reject partial or mixed runs.
+
+These transactions exercise old interpreters, unsigned and digest rejection, staging, failure recovery and retry with simulated service control. The separate packaged installer uses temporary loopback enrollment, credential persistence and activation retry. The 22 real Ubuntu reboot cases still target approved 1273. Keep the four pre-seal histories separate. Repeat against the official build after green main CI. Require the registered desktop matrix and separate pair approvals before authorizing any operation.
+
+The distribution review distinguishes ordinary Server and Local pair approvals from machine exercises. A future fresh-install projection must separately match the reviewed catalog digest, target snapshot, registry, security policy and control revision. No comparison can turn on the maintenance, signing or distribution switches.
+
+After an ordinary installation and client approval, before any subsequent deployment, run the observer in the same read-only backend environment with the newly assigned numeric client ID.
+
+```sh
+python -B scripts/clientflow_qualification_runtime_observer.py --fresh-review "$NEW_CLIENT_ID"
+```
+
+A matching result emits a new epoch digest and exits 3 with zero inherited checks. Exit 1 indicates missing or inconsistent evidence. This verifies the completed receipt, token, two audit events, original six domain identities, encryption and update credentials. It does not prove runtime health. Keep the digest separate from closed machine reports. The ordinary qualification observer must still independently establish all 33 checks on the new installation, including scheduled sleep, wake and reboot. Never substitute this identity check for the scheduled cycle.

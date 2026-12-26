@@ -110,7 +110,11 @@ def test_reboot_job_limits_access_and_expense():
     assert "repository.visibility == 'public'" in job["if"]
     assert "pull_request.head.repo.full_name == github.repository" in job["if"]
     assert job["strategy"]["matrix"]["lane"] == list(range(lab.LANES))
-    checkout, prepare, fetch, replay = job["steps"]
+    checkout, prepare, fetch, builder, candidate, replay = job["steps"]
+    assert builder["if"] == candidate["if"] == "github.event_name == 'pull_request'"
+    assert "env" not in candidate and "--require-hashes" in candidate["run"]
+    assert "clientflow_lab_candidate.py" in candidate["run"] and "sudo" not in candidate["run"]
+    assert not any("upload-artifact" in step.get("uses", "") for step in job["steps"])
     assert checkout["with"]["persist-credentials"] is False
     assert "test -c /dev/kvm" in prepare["run"]
     assert "env" not in replay and "env" not in prepare and set(fetch["env"]) == {"GH_TOKEN"}
@@ -199,3 +203,22 @@ def test_only_latest_predecessor_carries_the_independent_clean_install():
     case = lab.validate(dict(data, fresh_install_sha256="6" * 64), req, set())
     assert not case["fresh_install_authorized"] and not case["enrolled_services_verified"]
     assert kit.allowed("scripts/clientflow_lab_install.py")
+
+
+def test_pr_candidate_reuses_every_archive_once_including_current_target():
+    from scripts import clientflow_lab_candidate as preview
+    from scripts.clientflow_approved_direct import scope
+
+    plan = lab.matrix()
+    rows, _, _ = scope()
+    groups = [preview.partition(plan, rows, lane) for lane in range(lab.LANES)]
+    assert [len(g) for g in groups] == [6, 6, 5, 6]
+    assert sorted(row["snapshot"]["target_release_sequence"] for g in groups for row in g) == sorted(
+        set(range(1250, 1274)) - {1253}
+    )
+    for lane, group in enumerate(groups):
+        media = set(lab.sources(plan, lane)) | {plan.target_id}
+        assert all(row["snapshot"]["target_release_id"] in media for row in group)
+    for altered in [rows[:-1], [*rows, rows[0]], [*rows[:-1], {"snapshot": dict(plan.target, bundle_size=1)}]]:
+        with pytest.raises(ValueError):
+            preview.partition(plan, altered, 0)

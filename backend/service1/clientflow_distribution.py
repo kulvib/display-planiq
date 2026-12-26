@@ -175,7 +175,8 @@ def verify_observation(plan, report, *, runtime, now):
     return counts
 
 
-def verify_mode(plan, *, control, catalog, projection, ordinary, approved_revision=None):
+def verify_mode(plan, *, control, catalog, projection, ordinary, approved_revision=None,
+                fresh_review=None):
     """Separate status predicates. The caller must independently verify operator authority.
 
     This checks the published *state*, never infers an ordinary grant from a
@@ -192,6 +193,20 @@ def verify_mode(plan, *, control, catalog, projection, ordinary, approved_revisi
     )
     target = plan.target
     revision = control["revision"]
+    fresh = fresh_review is not None
+    if fresh:
+        # Only compare to an independently supplied review. Never manufacture
+        # one from the observed flags or reuse an update-only approval.
+        require(
+            ordinary
+            and fingerprint(fresh_review) == fingerprint(dict(
+                operation="fresh_install", revision=revision, target=target,
+                registry_sha256=plan.registry_sha256, security_sha256=plan.security_sha256,
+                catalog_sha256=fingerprint(catalog)))
+            and type(catalog["retention_policy"]["max_installable_versions"]) is int
+            and catalog["retention_policy"]["max_installable_versions"] == 1,
+            "Missing exact fresh installation review",
+        )
     if ordinary:
         require(
             type(approved_revision) is int and approved_revision > plan.revision + 1,
@@ -210,8 +225,8 @@ def verify_mode(plan, *, control, catalog, projection, ordinary, approved_revisi
         and projection["active_deployments_complete"] is True
         and projection["closed_standard_transition_pending"] is False
         and catalog["managed_closed_standard"] is (not ordinary)
-        and catalog["default_install_version"] is None
-        and all(v["fresh_install_open"] is False for v in (projection, control))
+        and catalog["default_install_version"] == (target["target_version"] if fresh else None)
+        and all(v["fresh_install_open"] is fresh for v in (projection, control))
         and all(v[k] is ordinary for v in (projection, control) for k in ("fleet_open", "cutover_enabled")),
         "Control and projection disagree",
     )
@@ -222,15 +237,15 @@ def verify_mode(plan, *, control, catalog, projection, ordinary, approved_revisi
         and stable["status"] == shown["status"] == "stable"
         and stable["version"] == shown["version"] == target["target_version"]
         and stable["release_sequence"] == target["target_release_sequence"]
-        and stable["install_modes"] == ["in_place_update"]
-        and stable["installable"] is False
+        and stable["install_modes"] == (["fresh_install", "in_place_update"] if fresh else ["in_place_update"])
+        and stable["installable"] is fresh
         and stable["update_allowed"] is ordinary
         and shown["deployment_authorized"] is ordinary
         and projection["successor_pilot_review_available"] is False
         and projection["standard_order_review_available"] is ordinary,
         "Unexpected operation surface",
     )
-    return "ordinary" if ordinary else "closed"
+    return "ordinary_with_fresh_install" if fresh else ("ordinary" if ordinary else "closed")
 
 
 def review_local(plan, inventory, rollback, *, complete):
@@ -429,6 +444,14 @@ def distribution_report(report, coverage, runtime):
         or any(c["blockers"] for c in candidates)
     ):
         blockers.add("selected_rollback_review_required")
+    from .clientflow_rollback_pair_policy import REVIEWED_SERVER_PAIRS, REVIEWED_LOCAL_PAIRS
+
+    # A successful closed machine cycle is not a reviewed ordinary pair.
+    for source, approved in (("server", REVIEWED_SERVER_PAIRS), ("local", REVIEWED_LOCAL_PAIRS)):
+        if not any((plan.target["bundle_sha256"], row["bundle_sha256"]) in approved
+                   for sid, row in plan.sources.items() if (sid in plan.retained) == (source == "server")):
+            blockers.add(f"ordinary_{source}_rollback_pair_missing")
+    blockers.update({"ordinary_fresh_install_review_required", "fresh_qualification_not_observed"})
     # Full matrix coverage is necessary, never sufficient for ordinary operation.
     return {
         **coverage,
