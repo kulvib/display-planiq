@@ -15,11 +15,20 @@ import subprocess
 import sys
 import tarfile
 import time
+import termios
 import urllib.error
 import urllib.request
 
 from scripts.clientflow_lab_api import HOST, DATA, ADMIN
-from scripts.clientflow_lab_domains import ROOT, PR_ID, AGENTS, command, mark, require, unit_scope
+from scripts.clientflow_lab_domains import (
+    ROOT,
+    PR_ID,
+    AGENTS,
+    command,
+    mark,
+    require,
+    unit_scope,
+)
 from service1.clientflow_rotation_planning import fingerprint
 
 PROTOCOL = "clientflow-customer-reboot-v1"
@@ -27,7 +36,15 @@ INSTALL = Path("/var/lib/clientflow/release/install-state.json")
 HANDOFF = INSTALL.with_name("customer-handoff.json")
 URL = "https://" + HOST
 BOOTSTRAP = Path("/usr/local/lib/clientflow-bootstrap")
-STAGES = ["prepare", "verified_media", "installed", "recovery", "approved", "rebooted", "verified_reboot"]
+STAGES = [
+    "prepare",
+    "verified_media",
+    "installed",
+    "recovery",
+    "approved",
+    "rebooted",
+    "verified_reboot",
+]
 ACCEPT = (
     "lockdown_verified_before_reboot",
     "kiosk_session_ready",
@@ -55,7 +72,9 @@ SUCCESS = {
 def repository(seed, digest):
     """No WAN. The offline source contains only the packages verified by provision()."""
     with (seed / "api.tar").open("rb") as f:
-        require(hashlib.file_digest(f, "sha256").hexdigest() == digest, "Changed server kit")
+        require(
+            hashlib.file_digest(f, "sha256").hexdigest() == digest, "Changed server kit"
+        )
         f.seek(0)
         with tarfile.open(fileobj=f, mode="r:") as archive:
             archive.extractall(ROOT, filter="data")
@@ -82,14 +101,20 @@ def repository(seed, digest):
     (Path("/etc/apt/apt.conf.d/99cf-offline")).write_text(
         'Dir::Etc::sourcelist "/etc/apt/lab.list";\nDir::Etc::sourceparts "-";\nAPT::Update::Error-Mode "any";\n'
     )
-    Path("/etc/apt/lab.list").write_text(f"deb [signed-by={repo}/archive.gpg] file:{repo} ./\n")
+    Path("/etc/apt/lab.list").write_text(
+        f"deb [signed-by={repo}/archive.gpg] file:{repo} ./\n"
+    )
+    for path in (Path("/etc/apt/apt.conf.d/99cf-offline"), Path("/etc/apt/lab.list")):
+        path.chmod(0o644)
     mark("apt_index")
     command("apt-get", "update", timeout=120)
 
 
 def certificates(private, ca):
     require(
-        not ca.exists() and not (private / "ca.key").exists() and private.stat().st_mode & 0o077 == 0,
+        not ca.exists()
+        and not (private / "ca.key").exists()
+        and private.stat().st_mode & 0o077 == 0,
         "Private fixture required",
     )
     ca.parent.mkdir(parents=True, exist_ok=True)
@@ -131,7 +156,9 @@ def certificates(private, ca):
         str(private / "tls.csr"),
     )
     (private / "extensions").write_text(
-        "subjectAltName=DNS:" + HOST + "\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\n"
+        "subjectAltName=DNS:"
+        + HOST
+        + "\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\n"
         "keyUsage=critical,digitalSignature,keyEncipherment\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n"
     )
     command(
@@ -173,7 +200,9 @@ def setup_api(req):
     with Path("/etc/hosts").open("a") as out:
         print("\n127.0.0.1 " + HOST, file=out)
     mark("backend_user")
-    command("useradd", "-r", "-M", "-d", str(DATA), "-s", "/usr/sbin/nologin", "cflabapi")
+    command(
+        "useradd", "-r", "-M", "-d", str(DATA), "-s", "/usr/sbin/nologin", "cflabapi"
+    )
     DATA.mkdir(mode=0o700)
     (DATA / "operator").write_text(secrets.token_urlsafe(48))
     keys = {
@@ -274,21 +303,175 @@ def wait_for(predicate, timeout):
     raise TimeoutError("Customer phase expired")
 
 
+def terminal_diagnostics(output):
+    # PTY tracebacks may include terminal colour escapes. Only known categories
+    # and Python source locations are permitted to leave the machine.
+    output = re.sub(rb"\x1b\[[0-9;]*[a-zA-Z]", b"", output)
+    for name, line in re.findall(
+        rb'File "[^"]*/([a-z0-9_]+)\.py", line ([0-9]+)', output
+    )[-9:]:
+        mark("frame_" + name.decode() + "_" + line.decode())
+    for name in re.findall(rb"\b([A-Za-z]+Error|RegistryDenied):", output)[-4:]:
+        mark(name.decode())
+    for tag in (
+        "package-index",
+        "package-removal",
+        "dpkg --audit",
+        "apt-get check",
+        "upgrade",
+        "--with-new-pkgs",
+        "upgrade --",
+        "not understood",
+        "not supported",
+        "not allowed",
+        "interactive mode",
+        "Interrupted",
+        "dpkg was interrupted",
+        "dpkg: error",
+        "dpkg returned",
+        "Read-only file system",
+        "Operation not permitted",
+        "Insufficient",
+        "Command line option",
+        "Problem with MergeList",
+        "List directory",
+        "no longer",
+        "downgraded",
+        "unauthenticated",
+        "not authenticated",
+        "Unable to correct",
+        "held packages",
+        "Essential packages",
+        "invalid operation",
+        "Internal Error",
+        "not possible",
+        "Syntax error",
+        "Could not open",
+        "conflicting values",
+        "unable to write",
+        "Unknown option",
+        "Error:",
+        "Traceback",
+        "error occurred",
+        "unmet dependencies",
+        "Failed to fetch",
+        "Failed to download",
+        "Unable to locate",
+        "permission denied",
+        "Permission denied",
+        "Unable to acquire",
+        "Could not get lock",
+        "is locked",
+        "unconfigured",
+        "not installed",
+        "not found",
+        "kernel",
+        "conflicts",
+        "disabled",
+        "has no installation candidate",
+        "not available",
+        "not signed",
+        "not valid yet",
+        "held broken",
+        "post-installation",
+        "error processing",
+        "not enough",
+        "No space",
+        "Sub-process",
+        "Hash Sum",
+        "Release file",
+        "dependency",
+        "No such file",
+        "WARNING",
+        "E: ",
+        "Problem executing",
+        "dpkg: warning",
+        "upgraded,",
+        "Kommando",
+        "NetworkManager",
+        "SSL",
+        "curl",
+        "[OK]",
+        "fresh-install",
+        "HTTP Error",
+        "mangler",
+        "Stager",
+        "credentials",
+        "integrity",
+        "pending_manual_activation",
+        "activation waiter",
+        "defekt",
+        "ikke gyldig",
+        "afvist",
+        "Claim",
+        "status",
+        "installer",
+        "systemd",
+        "superuser",
+        "changed",
+        "canonical",
+        "ubuntu-desktop",
+        "/dev/tty",
+        "reboot",
+        "cannot open",
+        "configuration",
+        "Cannot open",
+        "invalid",
+        "not permitted",
+        "unsupported",
+        "must be",
+        "unrecognized",
+        "deprecated",
+        "lists/",
+        "unable to",
+        "not executable",
+        "wrong",
+        "failed to",
+        "Host-bootstrap",
+        "interactive",
+        "trigger",
+        "audit",
+        "error code",
+        "root-owned",
+        "kiosk-user",
+        "afbrudt",
+    ):
+        if tag.encode() in output:
+            mark("tty_" + re.sub("[^A-Za-z0-9]", "_", tag))
+    for rc in re.findall(
+        rb"(?:fejlede \(|exit status |error code \()([0-9]{1,3})", output
+    )[-2:]:
+        mark("exit_" + rc.decode())
+
+
 def interactive(code):
     # The unmodified customer launcher requires a real terminal and raw key input.
     # No terminal bytes, temporary codes, cookies or HTTP response bodies leave the guest.
     master, slave = pty.openpty()
+    termios.tcsetwinsize(slave, (40, 120))
     child = subprocess.Popen(
         ["/usr/bin/python3", "-IB", BOOTSTRAP / "clientflow-fresh-install"],
         stdin=slave,
         stdout=slave,
         stderr=slave,
         close_fds=True,
+        umask=0o022,
+        env=dict(
+            PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            HOME="/root",
+            LANG="C.UTF-8",
+            TERM="dumb",
+            NO_COLOR="1",
+        ),
     )
     os.close(slave)
     steps = [
         (b"Lokation/rum", b"\n", "customer_code"),
-        (b"Indtast aktiveringskode:", code[3:].replace("-", "").encode() + b"\r", "customer_install"),
+        (
+            b"Indtast aktiveringskode:",
+            code[3:].replace("-", "").encode() + b"\r",
+            "customer_install",
+        ),
         (b"Vil du genstarte nu?", b"n\n", "customer_pending"),
     ]
     output = b""
@@ -311,69 +494,11 @@ def interactive(code):
                 mark(step)
                 output = b""
                 os.write(master, payload)
-        require(child.wait(timeout=10) == 0 and not steps, "Installer did not reach pending")
+        require(
+            child.wait(timeout=10) == 0 and not steps, "Installer did not reach pending"
+        )
     except Exception:
-        for i in re.findall(rb'File "[^"]*/([a-z0-9_-]+(?:\.py)?)", line ([0-9]+)', output)[-6:]:
-            mark(b"_".join(i).decode())
-        for s in (
-            "package-index",
-            "package-removal",
-            "fresh-install",
-            "RuntimeError",
-            "TransactionError",
-            "registry",
-            "OSError",
-            "not found",
-            "No such file",
-            "afvist",
-            "overdragelse",
-            "installer",
-            "Verificerer embedded",
-            "Signatur",
-            "CF-kode",
-            "approved bundle",
-            "timeout",
-            "curl",
-            "stager",
-            "login",
-            "kontrollerer",
-            "already",
-            "credentials",
-            "svarer",
-            "[OK]",
-            "setup",
-            "retry",
-            "hotfix",
-            "HTTP",
-            "udev",
-            "NetworkManager",
-            "Traceback",
-            "SSL",
-            "Claim",
-            "HTTP Error",
-            "Fejl",
-            "mangler",
-            "reboot",
-            "factory",
-            "apt-get",
-            "unknown",
-            "Backend",
-            "permission",
-            "Verificerer",
-            "Sudo",
-            "Kiosk",
-            "systemd",
-            "Stager",
-            "credentials",
-            "integrity",
-            "pending_manual_activation",
-            "activation waiter",
-            "defekt",
-            "ikke gyldig",
-            "canonical",
-        ):
-            if s.encode() in output:
-                mark("terminal_" + s.replace(" ", "_"))
+        terminal_diagnostics(output)
         raise
     finally:
         if child.poll() is None:
@@ -429,7 +554,9 @@ def network():
             command("ip", "link", "set", port, "up")
         wait_for(
             lambda: any(
-                row["state"] == "connected" and row["type"] == "bridge" and row["device"] == "cfbridge"
+                row["state"] == "connected"
+                and row["type"] == "bridge"
+                and row["device"] == "cfbridge"
                 for row in _device_rows()
             ),
             25,
@@ -466,11 +593,36 @@ def enroll(req):
     from scripts import clientflow_lab_graphics
     from clientflow_release import accounts
 
-    clientflow_lab_graphics.provision(req["graphics_sha256"], mark, api=req["api_sha256"])
+    clientflow_lab_graphics.provision(
+        req["graphics_sha256"], mark, api=req["api_sha256"]
+    )
+    mark("verify_desktop_packages")
+    for args in (
+        ["dpkg", "--audit"],
+        ["apt-get", "check"],
+        ["apt-get", "-s", "-y", "--with-new-pkgs", "upgrade"],
+    ):
+        result = subprocess.run(
+            args,
+            timeout=120,
+            capture_output=True,
+            env=dict(
+                PATH="/usr/sbin:/usr/bin:/sbin:/bin",
+                LANG="C.UTF-8",
+                DEBIAN_FRONTEND="noninteractive",
+            ),
+        )
+        if result.returncode or (
+            args[0] == "dpkg" and (result.stdout + result.stderr).strip()
+        ):
+            mark("desktop_" + args[-1].strip("-") + "_" + str(result.returncode))
+            terminal_diagnostics(result.stderr + result.stdout)
     network()
     setup_api(req)
     mark("factory")
-    accounts.provision_human_accounts(prompt_admin_password=False, admin_password=secrets.token_urlsafe(32))
+    accounts.provision_human_accounts(
+        prompt_admin_password=False, admin_password=secrets.token_urlsafe(32)
+    )
     command("useradd", "-m", "-s", "/bin/bash", "cfoperator")
     sys.path.insert(0, str(ROOT / "client/bootstrap"))
     import clientflow_bootstrap_common as common
@@ -481,7 +633,8 @@ def enroll(req):
         "planiq-display-desktop-wallpaper-3840x2160.png",
     ):
         shutil.copyfile(
-            ROOT / "frontend/public/brand/planiq-display" / name, ROOT / "client/bootstrap" / name
+            ROOT / "frontend/public/brand/planiq-display" / name,
+            ROOT / "client/bootstrap" / name,
         )
     common.install_persistent_bootstrap(ROOT / "client/bootstrap")
     mark("factory_login")
@@ -494,47 +647,70 @@ def enroll(req):
     )
     mark("backend")
     wait_for(lambda: api("/health")["status"] == "ok", 70)
-    code = api("/api/admin/enrollment-tokens", dict(expires_in_hours=1), operator=True, expected=201)[
-        "code"
-    ]
+    code = api(
+        "/api/admin/enrollment-tokens",
+        dict(expires_in_hours=1),
+        operator=True,
+        expected=201,
+    )["code"]
     mark("customer_prompt")
     interactive(code)
     mark("pending_state")
     state = json.loads(INSTALL.read_bytes())
     require(
         state["status"] == "pending_manual_activation"
-        and state["fresh_install_binding"]["bundle_sha256"] == req["edge"]["target"]["bundle_sha256"]
+        and state["fresh_install_binding"]["bundle_sha256"]
+        == req["edge"]["target"]["bundle_sha256"]
         and not os.path.lexists("/opt/clientflow/active")
         and not Path("/etc/sudoers.d/clientflow-factory-activation").exists(),
         "Wrong pending state",
     )
-    api("/api/clients/1/approve", {"kiosk_url": URL + "/screen"}, operator=True, expected=409)
+    api(
+        "/api/clients/1/approve",
+        {"kiosk_url": URL + "/screen"},
+        operator=True,
+        expected=409,
+    )
     require(
-        not Path("/var/lib/clientflow-bootstrap/pending-approved-bundle.tar").exists(), "Cache not retired"
+        not Path("/var/lib/clientflow-bootstrap/pending-approved-bundle.tar").exists(),
+        "Cache not retired",
     )
 
 
 def identities():
     result = {}
     for name in AGENTS:
-        row = json.loads(Path("/etc/clientflow/credentials", name + ".json").read_bytes())
+        row = json.loads(
+            Path("/etc/clientflow/credentials", name + ".json").read_bytes()
+        )
         require(
-            row["domain"] == name and row["backend_url"] == URL and row["client_id"] == 1,
+            row["domain"] == name
+            and row["backend_url"] == URL
+            and row["client_id"] == 1,
             "Unexpected client",
         )
-        result[name] = {k: row[k] for k in ("client_id", "credential_id", "domain", "client_secret")}
+        result[name] = {
+            k: row[k] for k in ("client_id", "credential_id", "domain", "client_secret")
+        }
     require(len({v["credential_id"] for v in result.values()}) == 6, "Duplicate domain")
     return result
 
 
 def approval_ready():
-    return "/api/client-auth/approval-readiness 200" in (DATA / "events").read_text().splitlines()
+    return (
+        "/api/client-auth/approval-readiness 200"
+        in (DATA / "events").read_text().splitlines()
+    )
 
 
 def verify_credentials(approved):
     for name, row in identities().items():
-        route = {"remote_desktop": "remote-desktop", "terminal": "terminal"}.get(name, "client")
-        token = api("/api/" + route + "-auth/token", row, expected=200 if approved else 401)
+        route = {"remote_desktop": "remote-desktop", "terminal": "terminal"}.get(
+            name, "client"
+        )
+        token = api(
+            "/api/" + route + "-auth/token", row, expected=200 if approved else 401
+        )
         if approved:
             require(
                 token["client_id"] == 1
@@ -566,7 +742,11 @@ def run(req, phase, boot, emit):
         enroll(req)
         state = json.loads(INSTALL.read_bytes())
         require(state["preclaim_boot_id"] == boot, "Preclaim changed boot")
-        initial = dict(boot=boot, identity=fingerprint(identities()), install_id=state["install_id"])
+        initial = dict(
+            boot=boot,
+            identity=fingerprint(identities()),
+            install_id=state["install_id"],
+        )
         (ROOT / "initial.json").write_text(json.dumps(initial))
         os.sync()
         emit(req, "installed", identity=initial["identity"])
@@ -689,10 +869,14 @@ def diagnostics():
         "clientflow-kiosk-lockdown-broker",
     ):
         try:
-            status = command("systemctl", "show", name, "-p", "ActiveState", "--value").strip()
+            status = command(
+                "systemctl", "show", name, "-p", "ActiveState", "--value"
+            ).strip()
             if status in {"activating", "inactive", "failed", "active", "deactivating"}:
                 mark(name.replace("-", "_") + "_" + status)
-            logs = command("journalctl", "-b", "--no-pager", "-o", "cat", "-n", "90", "-u", name)
+            logs = command(
+                "journalctl", "-b", "--no-pager", "-o", "cat", "-n", "90", "-u", name
+            )
             for tag in (
                 "unmanaged",
                 "unavailable",
@@ -727,7 +911,9 @@ def diagnostics():
             ):
                 if tag in logs:
                     mark(re.sub("[^a-zA-Z0-9]", "_", tag))
-            for path, num in re.findall(r'File "[^"]*/([a-z0-9_-]+)(?:\.py)?", line (\d+)', logs)[-5:]:
+            for path, num in re.findall(
+                r'File "[^"]*/([a-z0-9_-]+)(?:\.py)?", line (\d+)', logs
+            )[-5:]:
                 mark(path.replace("-", "_") + "_" + num)
             for module in re.findall(r"No module named '([a-zA-Z0-9_.]+)'", logs)[-2:]:
                 mark("missing_" + module.replace(".", "_"))

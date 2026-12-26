@@ -8,11 +8,20 @@ from scripts import clientflow_lab_customer as customer
 from scripts import clientflow_lab_reboot as lab
 from scripts import review_clientflow_lab as review
 from scripts.tests.test_clientflow_lab_domains import service_request
-from service1.clientflow_distribution_route import retained_route, next_hop, INTERMEDIATE
+from service1.clientflow_distribution_route import (
+    retained_route,
+    next_hop,
+    INTERMEDIATE,
+)
 
 
 def test_full_customer_report(tmp_path):
-    req = dict(service_request(), protocol=customer.PROTOCOL, preparation="customer", api_sha256="a" * 64)
+    req = dict(
+        service_request(),
+        protocol=customer.PROTOCOL,
+        preparation="customer",
+        api_sha256="a" * 64,
+    )
     boots = [str(uuid.uuid4()) for _ in range(3)]
     ident = dict(identity="d" * 64)
     frames = [
@@ -29,7 +38,8 @@ def test_full_customer_report(tmp_path):
     def read(items):
         path.write_text(
             "".join(
-                json.dumps(dict(item, request_sha256=lab.fingerprint(req), stage=stage)) + "\n"
+                json.dumps(dict(item, request_sha256=lab.fingerprint(req), stage=stage))
+                + "\n"
                 for stage, item in zip(customer.STAGES, items)
             )
         )
@@ -127,10 +137,19 @@ def test_retained_route_requires_exact_identity_and_two_separate_hops():
 def test_candidate_rotation_preserves_bridge_and_recovery_without_grants():
     _, _, refs = review.preview.contract.general_candidate(review.ROOT)
     proposal = review.rotation(lab.matrix(), service_request()["edge"]["target"], refs)
-    assert proposal["release_slots"] == len(set(proposal["pr_candidate_inventory"])) == 3
-    assert {INTERMEDIATE, review.SERVER, review.TOP} == set(proposal["pr_candidate_inventory"])
+    assert (
+        proposal["release_slots"] == len(set(proposal["pr_candidate_inventory"])) == 3
+    )
+    assert {INTERMEDIATE, review.SERVER, review.TOP} == set(
+        proposal["pr_candidate_inventory"]
+    )
     assert not any(
-        proposal[k] for k in ("rollback_authorized", "deletion_authorized", "publication_authorized")
+        proposal[k]
+        for k in (
+            "rollback_authorized",
+            "deletion_authorized",
+            "publication_authorized",
+        )
     )
     assert set(proposal["candidate_pair_fingerprints"]) == {"server", "local"}
 
@@ -176,3 +195,21 @@ def test_disposable_server_chain_is_strict_and_bound_to_one_hostname(tmp_path):
             str(ca),
             str(tmp_path / "tls.crt"),
         )
+
+
+def test_coloured_installer_failure_does_not_log_authority(monkeypatch):
+    lines = []
+    monkeypatch.setattr(customer, "mark", lines.append)
+    customer.terminal_diagnostics(
+        b'File "\x1b[35m/private/host_bootstrap.py\x1b[0m", line 376\nHostBootstrapError: Host-bootstrap kommando fejlede (100): apt-get --with-new-pkgs upgrade\nCF-TEST-TEST-TEST'
+    )
+    assert all(
+        tag in lines
+        for tag in [
+            "frame_host_bootstrap_376",
+            "exit_100",
+            "HostBootstrapError",
+            "tty_upgrade",
+        ]
+    )
+    assert "TEST" not in str(lines) and "private" not in str(lines)
