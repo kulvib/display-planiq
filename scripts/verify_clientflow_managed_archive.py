@@ -60,14 +60,53 @@ def require(condition, reason):
         raise ArchiveDenied(reason)
 
 
+class MissingRun(ArchiveDenied):
+    """Only an explicit GitHub run 404, never an unavailable transport."""
+
+
 def api(endpoint):
-    result = subprocess.run(["gh", "api", "--method", "GET", endpoint],
-                            capture_output=True, check=True, timeout=60)
-    require(len(result.stdout) <= 16 * 1024 * 1024, "API response exceeds bound")
-    return json.loads(result.stdout)
+    run = re.fullmatch(rf"repos/{REPOSITORY}/actions/runs/([1-9][0-9]*)", endpoint)
+    args = ["gh", "api", "--method", "GET"]
+    if run:
+        args.append("--include")
+    result = subprocess.run([*args, endpoint], capture_output=True, check=False, timeout=60)
+    data = result.stdout
+    require(len(data) <= 16 * 1024 * 1024, "API response exceeds bound")
+    if run:
+        headers, separator, data = data.replace(b"\r\n", b"\n").partition(b"\n\n")
+        status = headers.split(b"\n", 1)[0].split()
+        require(separator and len(status) >= 2 and status[0].startswith(b"HTTP/"),
+                "Malformed GitHub run response")
+        if result.returncode == 1 and status[1] == b"404":
+            error = json.loads(data)
+            if error.get("message") == "Not Found" and error.get("status") == "404":
+                raise MissingRun(int(run[1]))
+        require(status[1] == b"200", "GitHub run lookup failed")
+    result.check_returncode()
+    return json.loads(data)
 
 
-def metadata(row, get=api, *, approval_workflow_sha=None):
+def reviewed_receipt(row, identity):
+    # load_reference validates the digest-pinned review chain against *all*
+    # registrations. Neither a missing run nor the supplied row is a receipt.
+    from service1.clientflow_rollback_archive_reference import load_reference
+    registry = load_registry()
+    snap = row["snapshot"]
+    registered = release_record(registry, snap["target_release_id"])
+    require(registered["snapshot"] == snap and registered["approval"] == row["approval"],
+            "Missing approval has no matching registration")
+    reference = load_reference(registry)
+    proofs = [item for item in reference["verified"] if item["snapshot"] == snap]
+    require(len(proofs) == 1 and proofs[0]["downloaded_bytes_verified"] is True
+            and all(proofs[0][key] == value for key, value in identity.items()),
+            "Archive differs from reviewed byte receipt")
+    print(f"REGISTERED_ARCHIVE_RECEIPT={snap['target_release_id']} "
+          f"audit={reference['workflow_run_id']} approval={identity['approval_run_id']} "
+          "reason=approval_run_404", flush=True)
+    return proofs[0]
+
+
+def metadata(row, get=api, *, approval_workflow_sha=None, _registered_receipts=None):
     snap, approval = row["snapshot"], row["approval"]
     tag = approval["github_release_tag"]
     match = TAG.fullmatch(tag)
@@ -87,7 +126,22 @@ def metadata(row, get=api, *, approval_workflow_sha=None):
             and ref.get("object", {}).get("type") == "commit"
             and ref["object"].get("sha") == snap["source_commit"],
             "Actual Git tag differs from registered source")
-    run = get(f"{prefix}/actions/runs/{approval['approval_run_id']}")
+    identity = {"github_release_id": release_id, "asset_id": asset["asset_id"],
+                "tag": tag, "approval_run_id": approval["approval_run_id"]}
+    try:
+        run = get(f"{prefix}/actions/runs/{approval['approval_run_id']}")
+    except MissingRun as exc:
+        # New approvals and unregistered candidates always require live success.
+        if _registered_receipts is None or exc.args != (approval["approval_run_id"],):
+            raise
+        # A hidden repository or missing Actions permission can also give 404.
+        workflow = get(f"{prefix}/actions/workflows/release-approve.yml")
+        require(workflow.get("path") == ".github/workflows/release-approve.yml"
+                and workflow.get("state") == "active"
+                and workflow.get("name") == "Canonical ClientFlow release approval",
+                "Cannot confirm access to approval workflow")
+        _registered_receipts.append(reviewed_receipt(row, identity))
+        return identity
     require(run.get("id") == approval["approval_run_id"]
             and run.get("head_sha") == (approval_workflow_sha or snap["source_commit"])
             and (approval_workflow_sha is None or run.get("head_branch") == "main")
@@ -96,8 +150,7 @@ def metadata(row, get=api, *, approval_workflow_sha=None):
             and run.get("status") == "completed" and run.get("conclusion") == "success"
             and (run.get("head_repository") or {}).get("full_name") == REPOSITORY,
             "Canonical approval run provenance mismatch")
-    return {"github_release_id": release_id, "asset_id": asset["asset_id"],
-            "tag": tag, "approval_run_id": approval["approval_run_id"]}
+    return identity
 
 
 def download(asset_id, destination, expected_size):
@@ -139,7 +192,7 @@ def verify_download(path, row, *, inspect=None):
         return {"source_tree_sha256": source_digest, "manifest_sha256": manifest_digest}
 
 
-def registered_metadata(row, get=api):
+def registered_metadata(row, get=api, *, receipts=None):
     """Use only the exact reviewed dispatch identity for a registered archive."""
     snap = row["snapshot"]
     kwargs = {}
@@ -153,19 +206,23 @@ def registered_metadata(row, get=api):
         dispatch = approval_dispatch_for(row)
         if dispatch is not None:
             kwargs["approval_workflow_sha"] = dispatch
-    return metadata(row, get, **kwargs)
+    return metadata(row, get, _registered_receipts=[] if receipts is None else receipts, **kwargs)
 
 
 def verify_one(row, directory, *, get=api, fetch=download, inspect=None):
     snap = row["snapshot"]
-    before = registered_metadata(row, get)
+    receipts = []
+    before = registered_metadata(row, get, receipts=receipts)
     path = directory / (snap["target_release_id"] + ".tar")
     try:
         fetch(before["asset_id"], path, snap["bundle_size"])
         evidence = (verify_download(path,row) if inspect is None
                     else verify_download(path,row,inspect=inspect))
-        require(registered_metadata(row, get) == before, "Archive identity changed during verification")
-        return {**before, **evidence, "snapshot": dict(snap), "downloaded_bytes_verified": True}
+        require(registered_metadata(row, get, receipts=receipts) == before,
+                "Archive identity changed during verification")
+        observed = {**before, **evidence, "snapshot": dict(snap), "downloaded_bytes_verified": True}
+        require(all(proof == observed for proof in receipts), "Fresh bytes differ from reviewed receipt")
+        return observed
     finally:
         path.unlink(missing_ok=True)
 

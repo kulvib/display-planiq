@@ -60,6 +60,19 @@ CONTINUITY_PATHS = (
 )
 
 
+# I683: one reviewed verifier delta for the already-built, still unsigned 1274.
+# All other source objects stay identical, including the registry and policy.
+RECOVERY_SOURCE = "1e13357b6ea933aa556e32e25b82b7ded0ba6c6a"
+RECOVERY_BUILD = 51990488079
+FAILED_MATRIX = 51991646552
+RECOVERY_RID = "clientflow-1.4.24-seq-1274"
+RECOVERY_CANDIDATE = "dee67a4ee8d28bf27a98775f5ab1a3c7d05b16b962f3b8484f11d78e994596e9"
+RECOVERY_INSTALLER = "e587865b1b5f18ddf3b13e3c14cbd39210935f1f73b6770a4bea3ab2b8e7d277"
+VERIFIER_PATH = "scripts/verify_clientflow_managed_archive.py"
+PREVIOUS_VERIFIER = "e03e52d64eba0a9f7af4a34c8cb15716f6690686"
+REVIEWED_VERIFIER = "6ed60661fe36b14a8c9f22c65385c494afe90fc5"
+
+
 def stage(name):
     # Constant stage labels only; never expose token, command or remote data.
     print("CLIENTFLOW_CONTINUATION_STAGE=" + name, flush=True)
@@ -72,8 +85,10 @@ def require_candidate_continuity(repo, source, head):
             "Untrusted continuation checkout")
     matrix.git(repo, "merge-base", "--is-ancestor", source, head)
     for path in CONTINUITY_PATHS:
-        require(matrix.git(repo, "rev-parse", source + ":" + path)
-                == matrix.git(repo, "rev-parse", head + ":" + path),
+        old = matrix.git(repo, "rev-parse", source + ":" + path)
+        new = matrix.git(repo, "rev-parse", head + ":" + path)
+        require(old == new or (source == RECOVERY_SOURCE and path == VERIFIER_PATH
+                               and old == PREVIOUS_VERIFIER and new == REVIEWED_VERIFIER),
                 "Candidate inputs or release policy changed")
 
 
@@ -301,6 +316,82 @@ def require_current_approval_attempt(source, head, current_id, recovery_id=None)
         require_preapproval_failure(recovery_id, source, head)
 
 
+def require_failed_matrix():
+    """Only the observed pre-comparison failure, with no report or rerun."""
+    prefix = f"actions/runs/{FAILED_MATRIX}"
+    run = api(prefix)
+    require(run.get("id") == FAILED_MATRIX and run.get("head_sha") == RECOVERY_SOURCE
+            and run.get("path") == ".github/workflows/" + MATRIX
+            and run.get("head_branch") == "main" and run.get("event") == "workflow_dispatch"
+            and (run.get("head_repository") or {}).get("full_name") == REPO
+            and run.get("status") == "completed" and run.get("conclusion") == "failure"
+            and type(run.get("run_attempt")) is int and run["run_attempt"] == 1,
+            "Unexpected failed matrix provenance")
+    jobs = api(prefix + "/jobs?filter=all&per_page=100")
+    require(jobs["total_count"] == len(jobs["jobs"]) == 1, "Ambiguous failed matrix jobs")
+    job = jobs["jobs"][0]
+    steps = job["steps"]
+    require(job.get("id") == 160751045396 and job.get("name") == "verify"
+            and job.get("run_id") == FAILED_MATRIX and job.get("status") == "completed"
+            and job.get("conclusion") == "failure"
+            and [step["conclusion"] for step in steps] == ["success"] * 5 + [
+                "failure", "skipped", "success", "success", "success", "success"]
+            and [step["name"] for step in steps[4:8]] == [
+                "Download exact reproducible unapproved handoff",
+                "Download and independently verify approved source archives",
+                "Exercise actual historical updater code without credentials",
+                "Preserve non-authorizing preparation evidence"],
+            "Failure was not confined to historical archive retrieval")
+    artifacts = api(prefix + "/artifacts?per_page=100")
+    require(artifacts["total_count"] == 0 and artifacts["artifacts"] == [],
+            "Failed matrix produced evidence")
+
+
+def require_recovery_build():
+    run = api(f"actions/runs/{RECOVERY_BUILD}")
+    require_run(run, run_id=RECOVERY_BUILD, workflow=BUILD, sha=RECOVERY_SOURCE,
+                events={"workflow_dispatch"})
+    require(run.get("display_title") == "ClientFlow build " + RECOVERY_RID
+            and type(run.get("run_attempt")) is int and run["run_attempt"] == 1,
+            "Unexpected recovery build")
+    result = api(f"actions/runs/{RECOVERY_BUILD}/artifacts?per_page=100")
+    items = result["artifacts"]
+    require(result["total_count"] == len(items) <= 100, "Incomplete recovery artifacts")
+    matches = [a for a in items if a.get("name") == "clientflow-reproducible-unapproved-" + RECOVERY_SOURCE]
+    require(len(matches) == 1 and matches[0].get("id") == 17928776054
+            and matches[0].get("expired") is False
+            and matches[0].get("digest") == "sha256:273e35b2188dbeaebeaef1b77571cb9f80046be878f3d5a96701f88d986a3a90"
+            and (matches[0].get("workflow_run") or {}).get("id") == RECOVERY_BUILD,
+            "Unapproved handoff changed or expired")
+    record, _, artifact_id = metadata(RECOVERY_BUILD, "clientflow-reproducible-metadata-" + RECOVERY_SOURCE,
+                                      "REPRODUCIBILITY.json")
+    require(artifact_id == 17927913479 and build_digests(
+        record, sha=RECOVERY_SOURCE, rid=RECOVERY_RID, version="1.4.24"
+    ) == (RECOVERY_CANDIDATE, RECOVERY_INSTALLER), "1274 reproducibility evidence differs")
+
+
+def require_recovered_matrix(source, audit, run_id, build_id, candidate):
+    if source != RECOVERY_SOURCE:
+        return
+    require(build_id == RECOVERY_BUILD and candidate == RECOVERY_CANDIDATE
+            and run_id > FAILED_MATRIX and audit != source
+            and matrix.git(ROOT, "rev-parse", audit + ":" + VERIFIER_PATH) == REVIEWED_VERIFIER,
+            "1274 requires a new matrix on the reviewed verifier and original build")
+    require_failed_matrix()
+    require_recovery_build()
+    # Automatic workflow_run and manual approval must enforce the same limit
+    # even when scheduled reconciliation has not run yet.
+    data = api(f"actions/workflows/{MATRIX}/runs?branch=main&per_page=100")
+    rows = data["workflow_runs"]
+    require(data["total_count"] == len(rows) <= 100
+            and sorted(r["id"] for r in rows if r["id"] >= FAILED_MATRIX) == [FAILED_MATRIX, run_id],
+            "Unexpected 1274 matrix attempt inventory")
+    retry = next(r for r in rows if r["id"] == run_id)
+    require_run(retry, run_id=run_id, workflow=MATRIX, sha=audit, events={"workflow_dispatch"})
+    require(type(retry.get("run_attempt")) is int and retry["run_attempt"] == 1,
+            "Repeated 1274 matrix attempt")
+
+
 def resolve_build_from_matrix(source, matrix_id, artifact_id, audit, candidate):
     require(isinstance(source, str) and SHA.fullmatch(source)
             and isinstance(candidate, str) and DIGEST.fullmatch(candidate)
@@ -320,6 +411,7 @@ def resolve_build_from_matrix(source, matrix_id, artifact_id, audit, candidate):
     require(type(build_id) is int and build_id > 0, "Invalid exact build run ID")
     require_run(api(f"actions/runs/{build_id}"), run_id=build_id,
                 workflow=BUILD, sha=source, events={"workflow_dispatch"})
+    require_recovered_matrix(source, audit, matrix_id, build_id, candidate)
     return build_id
 
 
@@ -364,6 +456,7 @@ def matrix_proof(sha, rid, version, run_id):
     record, _, _ = metadata(build_id, "clientflow-reproducible-metadata-" + sha,
                             "REPRODUCIBILITY.json")
     candidate, installer = build_digests(record, sha=sha, rid=rid, version=version)
+    require_recovered_matrix(sha, audit, run_id, build_id, candidate)
     matrix.verify(report, repo=ROOT, source=sha, candidate=candidate, build_run_id=build_id, audit=audit)
     return {"build_id": build_id, "candidate": candidate, "installer": installer,
             "reference": reference(rid, build_id, run_id),

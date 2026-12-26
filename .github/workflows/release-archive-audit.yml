@@ -7,6 +7,9 @@ name: ClientFlow managed archive byte audit
     paths:
       - '.github/workflows/release-archive-audit.yml'
       - 'scripts/verify_clientflow_managed_archive.py'
+      - 'scripts/clientflow_reviewed_archive_audits.py'
+      - 'scripts/evidence/clientflow_1257_1259_archive_audits.json'
+      - 'scripts/tests/test_clientflow_archive_recovery.py'
       - 'scripts/clientflow_legacy_preparation.py'
       - 'scripts/prepare_clientflow_distribution_lab.py'
       - 'scripts/verify_clientflow_legacy_preparation.py'
@@ -242,3 +245,75 @@ jobs:
           path: ${{ runner.temp }}/APPROVED_1259_LOCAL_PAIR_EVIDENCE.json
           if-no-files-found: error
           retention-days: 30
+
+  rehearse-1274:
+    name: Rehearse 1274 with original unsigned bytes and every ordinary predecessor
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.sha == '1e13357b6ea933aa556e32e25b82b7ded0ba6c6a' &&
+      github.head_ref == 'codex/i683-archive-provenance-1274'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    env:
+      SOURCE_SHA: '1e13357b6ea933aa556e32e25b82b7ded0ba6c6a'
+      BUILD_RUN: '51990488079'
+    steps:
+      - name: Checkout reviewed changes and ancestry without retained credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the real failed job, immutable build and single retry decision without dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          from datetime import datetime, timezone
+          import os
+          from scripts import clientflow_release_reconcile as r
+          g = r.gate
+          head = os.environ["GITHUB_SHA"]
+          g.require_candidate_continuity(g.ROOT, g.RECOVERY_SOURCE, head)
+          r.review.require_deployed_producers(g.RECOVERY_SOURCE, head)
+          g.require_failed_matrix()
+          g.require_recovery_build()
+          rows = r.in_scope(r.inventory(g.MATRIX, {"workflow_dispatch", "workflow_run"}), g.RECOVERY_SOURCE, head)
+          build = r.selected([b for b in r.inventory(g.BUILD, {"workflow_dispatch"})
+                              if b["display_title"] == "ClientFlow build " + g.RECOVERY_RID],
+                             g.BUILD, {"workflow_dispatch"})
+          if r.recovery_matrix(build, rows, head, datetime.now(timezone.utc)) != "WAIT_EXPLICIT_1274_RECOVERY":
+              raise SystemExit("Unexpected recovery state")
+          print("I683_RECOVERY_REHEARSAL=NO_DISPATCH")
+          PY
+      - name: Checkout original candidate source as data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          path: candidate-source
+          persist-credentials: false
+      - name: Download exact unapproved handoff
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: clientflow-reproducible-unapproved-${{ env.SOURCE_SHA }}
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: ${{ runner.temp }}/candidate-handoff
+      - name: Download and independently recheck registered archive bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/verify_clientflow_direct_candidate.py download \
+            --directory "$RUNNER_TEMP/archives" --candidate-repo "$GITHUB_WORKSPACE/candidate-source" \
+            --source-sha "$SOURCE_SHA"
+      - name: Exercise all historical updaters without credentials or publication
+        run: |
+          python3 scripts/verify_clientflow_direct_candidate.py compare \
+            --directory "$RUNNER_TEMP/archives" --candidate-repo "$GITHUB_WORKSPACE/candidate-source" \
+            --handoff "$RUNNER_TEMP/candidate-handoff" --source-sha "$SOURCE_SHA" \
+            --run-id "$BUILD_RUN" --output "$RUNNER_TEMP/rehearsal.json"
+          python3 scripts/verify_clientflow_approval_matrix.py verify --repo "$GITHUB_WORKSPACE/candidate-source" \
+            --source "$SOURCE_SHA" --build-run-id "$BUILD_RUN" --audit "$GITHUB_SHA" \
+            --candidate dee67a4ee8d28bf27a98775f5ab1a3c7d05b16b962f3b8484f11d78e994596e9 \
+            --report "$RUNNER_TEMP/rehearsal.json"

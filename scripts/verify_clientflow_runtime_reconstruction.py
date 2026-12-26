@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "backend"), str(ROOT / "client/release/lib")]
 
 from scripts.verify_clientflow_managed_archive import (  # noqa: E402
-    download, metadata, verify_download, reviewed_1254_archive_registry,
+    download, registered_metadata, verify_download, reviewed_1254_archive_registry,
 )
 from service1.clientflow_managed_release_registry import load_registry  # noqa: E402
 from service1.clientflow_retention_archive_reference import (  # noqa: E402
@@ -60,11 +60,11 @@ def main():
         for row in selected:
             snap = row["snapshot"]
             rid = snap["target_release_id"]
-            before = metadata(row)
+            before = registered_metadata(row)
             path = args.directory / (rid + ".tar")
             download(before["asset_id"], path, snap["bundle_size"])
             evidence = verify_download(path, row)
-            require(metadata(row) == before and {
+            require(registered_metadata(row) == before and {
                 **before, **evidence, "snapshot": snap, "downloaded_bytes_verified": True
             } == references[rid], "Downloaded runtime input differs from reviewed archive")
         print("RUNTIME_RECONSTRUCTION_INPUTS_VERIFIED=PASS")

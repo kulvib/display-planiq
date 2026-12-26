@@ -15,9 +15,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "backend"), str(ROOT / "client/release/lib
 from scripts.verify_clientflow_managed_archive import (
     api, download, metadata, registered_metadata, require, verify_download, REPOSITORY,
 )
-from scripts.verify_clientflow_approved_release_asset import (
-    verify_historical_approval_run_provenance, verify_successful_main_run,
-)
+from scripts import clientflow_reviewed_archive_audits as historical
 from scripts.verify_clientflow_1257_archive import (
     git, export_reviewed_runtime, historical_comparison, RUNTIME_TREES,
 )
@@ -69,18 +67,9 @@ def require_ancestry():
 
 def verify_provenance(get=api):
     head = require_ancestry()
-    prefix = f"repos/{REPOSITORY}/actions/runs/"
-    require(verify_historical_approval_run_provenance(get(prefix + str(APPROVAL_RUN)),
-        repository=REPOSITORY, run_id=APPROVAL_RUN, source_sha=SOURCE,
-        publication_sha=head, repo=ROOT) == APPROVAL_SHA, "1259 approval dispatch differs")
-    for run_id, workflow, sha in (
-        (BUILD_RUN, "release-build.yml", SOURCE),
-        (MATRIX_RUN, "release-candidate-compatibility.yml", MATRIX_SHA),
-        (ARCHIVE_RUN, "release-archive-approved.yml", ARCHIVE_SHA),
-    ):
-        verify_successful_main_run(get(prefix + str(run_id)), repository=REPOSITORY,
-            run_id=run_id, workflow_path=".github/workflows/" + workflow, expected_sha=sha)
-    return head
+    return historical.verify_runs(TARGET, head, get, git, source=SOURCE, approval=APPROVAL_SHA,
+        archive=ARCHIVE_SHA, build_run=BUILD_RUN, approval_run=APPROVAL_RUN, archive_run=ARCHIVE_RUN,
+        matrix_run=MATRIX_RUN, matrix_sha=MATRIX_SHA)
 
 
 def scope():
@@ -110,7 +99,7 @@ def archive_metadata(row, get=api):
     rid = row["snapshot"]["target_release_id"]
     if rid == RID:
         require(row == TARGET, "1259 exact approval differs")
-        result = metadata(row, get, approval_workflow_sha=APPROVAL_SHA)
+        result = historical.historical_metadata(row, get, APPROVAL_SHA, metadata)
         require(result == EXPECTED_METADATA, "1259 archive metadata differs")
         return result
     return registered_metadata(row, get)
@@ -135,6 +124,7 @@ def download_inputs(directory):
     rows, refs = scope()
     directory.mkdir(mode=0o700, parents=False, exist_ok=False)
     evidence = [observe(row, directory, refs) for row in rows]
+    require(evidence[-1] == historical.receipt(TARGET)["target"], "Fresh target bytes differ from audit")
     with (directory / "references.json").open("x", encoding="utf-8") as handle:
         json.dump(evidence, handle, sort_keys=True)
     print("APPROVED_1259_ARCHIVES_DOWNLOADED=PASS")
