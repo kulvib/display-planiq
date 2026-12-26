@@ -47,6 +47,7 @@ def test_guest_proof_cannot_be_substituted_or_promoted():
         boot=str(uuid.uuid4()),
         reboot=str(uuid.uuid4()),
         identity_sha256="3" * 64,
+        approved_preparer_sha256=guest.bridge.checked_record(plan.target)["transaction_sha256"],
         state_sha256="4" * 64,
         seal="5" * 64,
     )
@@ -59,6 +60,7 @@ def test_guest_proof_cannot_be_substituted_or_promoted():
         lab.vm.validate_request(req)
     for bad in [
         dict(seal=""),
+        dict(approved_preparer_sha256="a" * 64),
         dict(boot=data["reboot"]),
         dict(request_sha256="0" * 64),
         dict(counts_as_live=True),
@@ -150,6 +152,7 @@ def test_progress_is_bound_and_two_boot_records_must_match(tmp_path):
     req = request(plan, lab.sources(plan, 0)[0])
     path = tmp_path / "proof"
     proof = dict(identity_sha256="a" * 64, state_sha256="b" * 64, seal="c" * 64)
+    proof["approved_preparer_sha256"] = guest.bridge.checked_record(plan.target)["transaction_sha256"]
     frames = [
         dict(request_sha256=lab.fingerprint(req), stage=name, **fields)
         for name, fields in zip(
@@ -219,6 +222,10 @@ def test_pr_candidate_reuses_every_archive_once_including_current_target():
     for lane, group in enumerate(groups):
         media = set(lab.sources(plan, lane)) | {plan.target_id}
         assert all(row["snapshot"]["target_release_id"] in media for row in group)
-    for altered in [rows[:-1], [*rows, rows[0]], [*rows[:-1], {"snapshot": dict(plan.target, bundle_size=1)}]]:
+    for altered in [
+        rows[:-1],
+        [*rows, rows[0]],
+        [*rows[:-1], {"snapshot": dict(plan.target, bundle_size=1)}],
+    ]:
         with pytest.raises(ValueError):
             preview.partition(plan, altered, 0)

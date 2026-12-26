@@ -325,7 +325,7 @@ jobs:
               scripts/verify_clientflow_preclaim_bootstrap_ubuntu2604.py)
                 preclaim_required=true
                 ;;
-              client/*|backend/clientflow_release_format/*|scripts/verify_clientflow_ubuntu2604_host.py|scripts/verify_clientflow_legacy119_capability_gate.py)
+              client/*|backend/clientflow_release_format/*|scripts/clientflow_lab_desktop.py|scripts/verify_clientflow_ubuntu2604_host.py|scripts/verify_clientflow_legacy119_capability_gate.py)
                 platform_required=true
                 ;;
             esac
@@ -426,6 +426,13 @@ jobs:
           sudo /usr/bin/python3 scripts/verify_clientflow_legacy119_capability_gate.py \
             --repo "$GITHUB_WORKSPACE" \
             --scope host
+
+      - name: Exercise ClientFlow preactivation on private GNOME Wayland
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo env DEBIAN_FRONTEND=noninteractive timeout 420s apt-get -qy install --no-install-recommends --no-remove gnome-shell dbus-daemon libgl1-mesa-dri
+          /usr/bin/python3 -IB scripts/clientflow_lab_desktop.py
 
   frontend:
     name: Frontend contracts and build

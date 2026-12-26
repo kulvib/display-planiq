@@ -145,7 +145,97 @@ def prepare(layout, edge, operation, artifact):
         artifact, layout=layout, release_id=tid, expected_bundle_sha256=target["bundle_sha256"]
     )
     require(
-        result["status"] == "staged" and tx.load_state(layout)["installed"][sid] == before["installed"][sid],
+        result["status"] == "staged"
+        and tx.load_state(layout)["installed"][sid] == before["installed"][sid],
         "Unexpected preparation result",
     )
+    return verify(layout, edge, operation)
+
+
+# This entry point receives no checkout paths or host control. The caller first
+# verifies the entire retained TAR and extracts it to a new private directory.
+_ARTIFACT_WORKER = """
+from pathlib import Path
+import json, os, sys
+library, root, artifact, operation, encoded = sys.argv[1:]
+if os.geteuid()==0 or Path(root)==Path("/") or Path(root).resolve()!=Path(root):
+    raise RuntimeError("Not a disposable layout")
+sys.path.insert(0,library)
+from clientflow_release import transaction as tx, bundle, runtime_prepare
+from clientflow_release_format import constants
+for module in (tx,bundle,runtime_prepare,constants):
+    if not Path(module.__file__).resolve().is_relative_to(Path(library)):
+        raise RuntimeError("Non-archive preparation module")
+layout=tx.Layout(Path(root))
+source,target=json.loads(encoded)
+state=tx.load_state(layout)
+rid=target["target_release_id"]
+if (tx.install_coordinator.snapshot(root=layout.path("/var/lib/clientflow/install-coordinator")) !=
+        dict(schema_version=1,owner="update_clientflow",operation_id=operation)
+        or state["active_release_id"]!=source["target_release_id"]
+        or state["highest_release_sequence"]!=source["target_release_sequence"]
+        or state["staged_release_id"] is not None or rid in state["installed"]
+        or os.path.lexists(layout.releases/rid)):
+    raise RuntimeError("Changed original stage boundary")
+result=tx.stage_bundle(Path(artifact),layout=layout,release_id=rid,
+                       expected_bundle_sha256=target["bundle_sha256"])
+if result["status"]!="staged":
+    raise RuntimeError("Unexpected stage result")
+"""
+
+
+def prepare_from_artifact(layout, edge, operation, artifact):
+    """Non-host exercise of delivery from the reviewed target's own release library."""
+    import subprocess
+    import sys
+    import tempfile
+    import json
+
+    require(os.geteuid() != 0 and layout.root != Path("/"), "Disposable preparation only")
+    tx, before = context(layout, edge, operation)
+    source, target = edge["source"], edge["target"]
+    metadata = artifact.lstat()
+    require(
+        stat.S_ISREG(metadata.st_mode)
+        and metadata.st_nlink == 1
+        and not metadata.st_mode & 0o022
+        and metadata.st_size == target["bundle_size"]
+        and artifact.resolve(strict=True) == artifact,
+        "Untrusted bootstrap archive",
+    )
+    manifest, payload, size, digest, handle = tx.open_verified_bundle(
+        artifact, require_deployable=True, required_install_mode=tx.INSTALL_MODE_UPDATE
+    )
+    with handle, tempfile.TemporaryDirectory(dir=layout.root) as tmp:
+        require(
+            (size, digest, manifest["release_id"])
+            == (target["bundle_size"], target["bundle_sha256"], target["target_release_id"]),
+            "Bootstrap archive differs",
+        )
+        root = tx.extract_verified_payload(
+            payload, Path(tmp) / "media", expected_root=manifest["payload"]["root"]
+        )
+        payload.assert_unchanged()
+        library = checked_library(root, target)
+        subprocess.run(
+            [
+                sys.executable,
+                "-IB",
+                "-c",
+                _ARTIFACT_WORKER,
+                str(library),
+                str(layout.root),
+                str(artifact),
+                operation,
+                json.dumps([source, target]),
+            ],
+            cwd=tmp,
+            stdin=subprocess.DEVNULL,
+            timeout=360,
+            check=True,
+            env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PIP_NO_INDEX": "1"},
+        )
+        payload.assert_unchanged()
+    sid = source["target_release_id"]
+    require(tx.load_state(layout)["installed"][sid] == before["installed"][sid], "Predecessor changed")
     return verify(layout, edge, operation)

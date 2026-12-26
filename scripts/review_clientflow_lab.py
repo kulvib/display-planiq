@@ -1,0 +1,227 @@
+"""Revalidate bounded I678 records from one successful PR run. No deployment authority."""
+
+import argparse
+from collections import Counter
+import json
+from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "backend")]
+from scripts import clientflow_lab_candidate as preview
+from scripts.clientflow_lab_candidate import lab, require
+from scripts.clientflow_lab_cycle import TOP, SERVER, LOCAL
+from clientflow_release.local_retention import _digest
+
+
+def validate_cycle(cycle, target):
+    require(
+        cycle["review_commit"] == target["source_commit"]
+        and re.fullmatch("[0-9a-f]{40}", cycle["fixture_commit"])
+        and cycle["fixture_commit"] != target["source_commit"]
+        and lab.DIGEST.fullmatch(cycle["fixture_bundle_sha256"])
+        and cycle["fixture_bundle_sha256"] != target["test_bundle_sha256"]
+        and lab.DIGEST.fullmatch(cycle["first_install_sha256"])
+        and cycle["installed"] == sorted([TOP, SERVER, LOCAL])
+        and cycle["highest_release_sequence"] == 1274
+        and cycle["active"] == TOP
+        and cycle["health_order"] == [SERVER, TOP, SERVER, TOP, LOCAL, TOP]
+        and cycle["test_trust"] is cycle["systemd_simulated"] is True
+        and cycle["rollback_authorized"]
+        is cycle["counts_as_live"]
+        is cycle["production_approved"]
+        is False,
+        "Unbound signing fixture",
+    )
+    server, local = cycle["results"]
+    require(server["closure_sha256"] != local["closure_sha256"], "Reused closure")
+    for result, kind, rid, first in [
+        (server, "server", SERVER, "server_old_parked"),
+        (local, "local", LOCAL, "journal_durable"),
+    ]:
+        require(
+            result["target"] == rid
+            and result["transport"] == kind
+            and type(result["downloads"]) is int
+            and result["downloads"] == int(kind == "server")
+            and result["interruptions"]
+            == [
+                first,
+                "grant_durable",
+                "activation_returned",
+                "cleanup_state_durable",
+                "reinstall_closure_receipt_durable",
+                "reinstall_intent",
+            ]
+            and lab.DIGEST.fullmatch(result["closure_sha256"])
+            and result["replay_denied"]
+            is result["wrong_purpose_denied"]
+            is result["forward_reinstalled"]
+            is True,
+            "Incomplete rollback cycle",
+        )
+
+
+def review(records, commit):
+    require(
+        re.fullmatch("[a-f0-9]{40}", commit)
+        and set(records)
+        == {
+            "PR_CANDIDATE_LANE",
+            "PR_ARCHIVE_PAIR",
+            "PR_DOMAIN_REBOOT",
+            "ARCHIVE_REBOOT_OBSERVED",
+            "PR_ROLLBACK_PREPARATION",
+            "PR_SIGNED_CYCLE",
+            "PR_GNOME_GUI",
+        },
+        "Missing or unknown record family",
+    )
+    plan = lab.matrix()
+    _, rows, refs = preview.contract.general_candidate(ROOT)
+    sources = {**plan.sources, plan.target_id: plan.target}
+    lanes = records["PR_CANDIDATE_LANE"]
+    require(len(lanes) == 4 and {s["lane"] for s in lanes} == set(range(4)), "Incomplete lanes")
+    target = lanes[0]["target"]
+    for lane in lanes:
+        group = preview.partition(plan, rows, lane["lane"])
+        fresh = lane["fresh_install_sha256"]
+        require(
+            lane["target"] == target
+            and lane["sources"] == [r["snapshot"]["target_release_id"] for r in group]
+            and all(lane[k] is False for k in (*lab.DENIALS, "canonical_build", "approval_authorized"))
+            and lane["host_health_simulated"] is True
+            and (lab.DIGEST.fullmatch(fresh) if lane["lane"] == 3 else fresh is None),
+            "Mixed review lanes",
+        )
+    (domain,) = records["PR_DOMAIN_REBOOT"]
+    edge = domain["request"]["edge"]
+    candidate = edge["target"]
+    require(
+        domain["request"]["protocol"] == lab.domains.PROTOCOL
+        and candidate["source_commit"] == commit
+        and target
+        == dict(
+            release_id=TOP,
+            release_sequence=1274,
+            source_commit=commit,
+            candidate_sha256=candidate["release_candidate_sha256"],
+            test_reference=candidate["release_approval_reference"],
+            test_bundle_sha256=candidate["bundle_sha256"],
+        ),
+        "Candidate differs from service guest",
+    )
+    pairs = records["PR_ARCHIVE_PAIR"]
+    require(
+        len(pairs) == len(sources) == 23 and {p["source_release_id"] for p in pairs} == set(sources),
+        "Incomplete or repeated candidate coverage",
+    )
+    for pair in pairs:
+        source = sources[pair["source_release_id"]]
+        require(
+            pair["source_bundle_sha256"] == source["bundle_sha256"]
+            and pair["source_commit"] == source["source_commit"]
+            and pair["candidate_sha256"] == target["candidate_sha256"]
+            and pair["test_bundle_sha256"] == target["test_bundle_sha256"]
+            and pair["status"] == "PASS"
+            and pair["activation_verified"] is pair["direct_forward_certified"] is False
+            and all(
+                pair[key] is True
+                for key in (
+                    "staging_transaction_verified",
+                    "unsigned_stage_denied",
+                    "wrong_hash_denied",
+                    "isolated_automatic_recovery_verified",
+                    "predecessor_preserved",
+                    "wrong_activation_authority_denied",
+                    "idempotency_verified",
+                    "high_water_verified",
+                )
+            ),
+            "Unverified pair",
+        )
+    archives = records["ARCHIVE_REBOOT_OBSERVED"]
+    require(
+        len(archives) == 22
+        and {a["source"] for a in archives} == set(plan.sources)
+        and len({c["request"]["kit_sha256"] for c in [*archives, domain]}) == 1,
+        "Mixed reboot matrix",
+    )
+    seen = set()
+    for case in [*archives, domain]:
+        require(
+            lab.fingerprint(case) == lab.fingerprint(lab.validate(case["proof"], case["request"], seen)),
+            "Unverified guest case",
+        )
+    require(
+        len(seen) == 115 and sum(a["preparation"] == lab.vm.ASSISTED for a in archives) == 4,
+        "Incomplete multi-boot receipts",
+    )
+    (rollback,) = records["PR_ROLLBACK_PREPARATION"]
+    ref = refs[SERVER]
+    require(
+        rollback["manifest_sha256"] == ref["manifest_sha256"] == domain["proof"]["local_manifest_sha256"]
+        and rollback["source_tree_sha256"]
+        == ref["source_tree_sha256"]
+        == domain["proof"]["local_source_sha256"]
+        and rollback["source_bundle_sha256"] == target["test_bundle_sha256"]
+        and rollback["source"] == TOP
+        and rollback["target"] == plan.target_id == SERVER
+        and rollback["transport"] == "offline"
+        and lab.DIGEST.fullmatch(rollback["prepared_runtime_sha256"])
+        and rollback["activated"] is rollback["rollback_authorized"] is False
+        and rollback["request_sha256"]
+        == _digest(
+            dict(
+                schema_version=2,
+                installation_source="server",
+                rollback_authorized=False,
+                source=candidate,
+                target=plan.target,
+                target_manifest_sha256=ref["manifest_sha256"],
+                target_source_tree_sha256=ref["source_tree_sha256"],
+            )
+        ),
+        "Server and local evidence differ",
+    )
+    (cycle,) = records["PR_SIGNED_CYCLE"]
+    validate_cycle(cycle, target)
+    (desktop,) = records["PR_GNOME_GUI"]
+    require(
+        desktop
+        == dict(
+            size=[1920, 1080],
+            launches=2,
+            commit=commit,
+            preactivation=True,
+            counts_as_live=False,
+            desktop_matrix_complete=False,
+        ),
+        "Wrong desktop proof",
+    )
+    return dict(
+        review_commit=commit,
+        candidate_sha256=target["candidate_sha256"],
+        pairs=len(pairs),
+        reboots=Counter(a["preparation"] for a in archives),
+        distinct_boot_ids=46,
+        agents=domain["domain_agents"],
+        sockets=domain["required_sockets"],
+        signed_test_cycles=2,
+        preactivation_launches=desktop["launches"],
+        **lab.DENIALS,
+    )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--commit", required=True)
+    args = parser.parse_args()
+    raw = sys.stdin.buffer.read(512 * 1024 + 1)
+    require(0 < len(raw) <= 512 * 1024, "Invalid record size")
+    print(
+        json.dumps(
+            review(json.loads(raw, object_pairs_hook=lab.vm.unique_pairs), args.commit), sort_keys=True
+        )
+    )

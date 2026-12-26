@@ -24,7 +24,7 @@ from service1.clientflow_distribution import DIGEST
 from service1.clientflow_managed_release_registry import require
 from service1.clientflow_rotation_planning import fingerprint
 
-PROTOCOL = "clientflow-pr-domain-services-v1"
+PROTOCOL = "clientflow-pr-domain-services-v2"
 ROOT = Path("/opt/cf-lab")
 ETC = Path("/etc/clientflow")
 AGENTS = {
@@ -367,15 +367,19 @@ def exercise(req, phase):
             start(release, units)
             prior = observe(units, events)
             previous = graph.enrolled_graph(tx, layout, release.name)
-            command(
-                "systemctl",
-                "stop",
-                *reversed(units),
-                "clientflow-kiosk-lockdown-broker.service",
-                timeout=150,
-            )
-            for event in events.values():
-                event.clear()
+
+            def stop_units():
+                command(
+                    "systemctl",
+                    "stop",
+                    *reversed(units),
+                    "clientflow-kiosk-lockdown-broker.service",
+                    timeout=150,
+                )
+                for event in events.values():
+                    event.clear()
+
+            stop_units()
             mark("candidate_services")
             release = stage("target", target)
             units = unit_scope(tx, release)
@@ -398,6 +402,35 @@ def exercise(req, phase):
             command("systemctl", "start", AGENTS["status"])
             restored = observe(units, events)
             require([k for k in AGENTS if current[k] != restored[k]] == ["status"], "Wrong restart scope")
+            # Exercise loss of a required agent and a full service-set restore.
+            # Only the disposable service fixture owns these swaps.
+            baseline = tx.load_state(layout)
+            command("systemctl", "stop", AGENTS["status"])
+            require(
+                command("systemctl", "show", AGENTS["status"], "-p", "ActiveState", "--value").strip()
+                == "inactive",
+                "Fault not observed",
+            )
+            used = set(prior.values()) | set(current.values()) | set(restored.values())
+            for snap in (source, target):
+                mark("recover_source" if snap == source else "retry_target")
+                stop_units()
+                rid = snap["target_release_id"]
+                release = layout.releases / rid
+                manifest = tx.load_secure_json(release / "release-manifest.json", forbidden_mode_bits=0o022)
+                tx._verify_live_runtime_seal(layout, rid, manifest)
+                units = unit_scope(tx, release)
+                start(release, units)
+                active = observe(units, events)
+                require(
+                    not used.intersection(active.values())
+                    and tx._read_active_release_id(layout) == rid
+                    and tx.load_state(layout) == baseline
+                    and credentials(ROOT, ETC) == (url, expected)
+                    and graph.identity() == before_identity,
+                    "Recovery did not preserve enrollment and staging",
+                )
+                used.update(active.values())
             command("systemctl", "add-wants", "multi-user.target", *units)
         else:
             mark("reboot_services")

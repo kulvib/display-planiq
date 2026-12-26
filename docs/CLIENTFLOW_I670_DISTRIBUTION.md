@@ -132,3 +132,20 @@ PR lane 2 uses one additional Ubuntu cloud guest with no network adapter. Its tw
 Require exactly one PR_DOMAIN_REBOOT and one PR_ROLLBACK_PREPARATION in the same successful run as the I676 records. Check the service target against the common PR envelope and commit. Compare the local and independently reconstructed Server manifest and source-tree digests against the approved 1273 archive reference. Lane 3 uses an offline file transport and discards the reconstructed runtime after verification. Reject any discrepancy, incomplete boot sequence, replayed receipt or changed inventory.
 
 This fixture exercises a service subset. It does not execute the full activation transaction, qualify a GNOME desktop, prove Server delivery, authorize a downgrade or grant production approval. Keep the full enrolled desktop matrix, signed rollback and physical qualification independent.
+
+## I678 · Signed lifecycle, artifact delivery, recovery and desktop checks
+
+Use a single successful PR merge preview for all four exercises. No release catalog, live key, startup policy or physical client changes are part of the exercise.
+
+* Lane 3 performs an independent 1270 installation and advances through 1273 to a disposable 1274 package. The isolated Git checkout differs only in the public test trust document. It has no remote after checkout. The private key stays in the temporary workspace and never enters a package. Reject a signing fixture identical to the PR candidate. The normal verifier, stable dispatcher integrity check, preparation, publication, transaction, acknowledgement, cleanup and forward reinstallation run with a synthetic control plane and non-host systemd boundary. Check the actual runtime interpreter, identity, preserved high-water and three local packages. Each signed Server (1273) and Local (1270) cycle stops at six durable boundaries. Require one Server download, no Local download, distinct closures, rejection of wrong-purpose and consumed permits, and signed forward return to 1274.
+* Archive protocol v3 obtains the preparer for 1250, 1251, 1252 and 1254 from the verified target archive. The isolated worker imports release modules from that extraction only. The supervisor checks the pinned transaction digest, installation claim, original staging seal, retry, and reboot. No live bootstrap mechanism or deployment of new code to an immutable old client is implied.
+* The domain service fixture v2 stops the required status agent, restores the six previous agents and 13 sockets, then retries the candidate with new process identities. Require new per-domain requests, unchanged enrollment, verified seals and a real second boot. This exercises the service subset separately from the transaction process tests.
+* The existing Ubuntu capability job launches the actual preactivation GTK4 application twice on a private GNOME Shell Wayland display. It checks Mutter output, status refresh, calendar rows, disabled controls and resistance to window closure. This is separate from signed and registered VM tests.
+
+Collect the JSON values after each log marker into arrays keyed by PR_CANDIDATE_LANE, PR_ARCHIVE_PAIR, PR_DOMAIN_REBOOT, ARCHIVE_REBOOT_OBSERVED, PR_ROLLBACK_PREPARATION, PR_SIGNED_CYCLE and PR_GNOME_GUI. Run the following from the reviewed checkout. Check run identity, job conclusions and the merge SHA independently on GitHub. The offline consistency checker cannot authenticate the origin of log text.
+
+```sh
+python -IB scripts/review_clientflow_lab.py --commit "$PR_MERGE_SHA" < records.json
+```
+
+Continue to require the complete registered desktop matrix on reviewed images, trusted delivery to installed older clients, official release bytes and policy approval, signed operations through the ordinary backend, and new physical evidence after an ordinary installation. The lab records never confer an ordinary operation or any of the 33 physical checks.

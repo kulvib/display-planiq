@@ -281,11 +281,20 @@ def validate(proof, req, seen):
         and not seen.intersection({proof["boot"], proof["reboot"], req["uuid"], req["nonce"], sid}),
         "Replayed, missing or unbound guest proof",
     )
+    if req["preparation"] == vm.ASSISTED:
+        from service1.clientflow_distribution_seals import checked_record
+
+        require(
+            proof["approved_preparer_sha256"]
+            == checked_record(req["edge"]["target"])["transaction_sha256"],
+            "Wrong archived preparer",
+        )
     seen.update([proof["boot"], proof["reboot"], req["uuid"], req["nonce"], sid])
     case = dict(source=sid, preparation=req["preparation"], request=req, proof=proof, **DENIALS)
     if req["protocol"] == domains.PROTOCOL:
         case.update(
             domain_agents=6,
+            service_recovery_verified=True,
             required_sockets=13,
             desktop_verified=False,
             activation_verified=False,

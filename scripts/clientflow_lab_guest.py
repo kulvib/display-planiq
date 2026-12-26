@@ -33,7 +33,7 @@ ENV = dict(
     PATH="/usr/sbin:/usr/bin:/sbin:/bin", LANG="C.UTF-8", PIP_CONFIG_FILE="/dev/null", PIP_NO_INDEX="1"
 )
 SHA = "8800651811af9a85465ad1d552add729947bb16488dddb4a9b5305a3d97332b2"
-PROTOCOL = "clientflow-archive-reboot-v2"
+PROTOCOL = "clientflow-archive-reboot-v3"
 
 
 def check_request(req):
@@ -64,6 +64,8 @@ def proof_fields(req):
         return domains.FIELDS
     # One independent clean installation per matrix, alongside the 1272 case.
     fields = {"seal", "state_sha256", "identity_sha256"}
+    if req["preparation"] == bridge.ASSISTED:
+        fields.add("approved_preparer_sha256")
     if req["edge"]["source"]["target_release_sequence"] == 1272:
         fields.add("fresh_install_sha256")
     return fields
@@ -126,7 +128,7 @@ def archive_user(req, phase):
             child = os.fork()
             if child == 0:
                 try:
-                    bridge.prepare(layout, edge, req["uuid"], ROOT / "target.tar")
+                    bridge.prepare_from_artifact(layout, edge, req["uuid"], ROOT / "target.tar")
                     os.kill(os.getpid(), signal.SIGKILL)
                 finally:
                     os._exit(1)
@@ -162,6 +164,12 @@ def archive_user(req, phase):
             layout.path("/etc/clientflow/identity.json").read_bytes()
         ).hexdigest(),
     )
+
+    if req["preparation"] == bridge.ASSISTED:
+        library = bridge.checked_library(layout.releases / tid, target)
+        result["approved_preparer_sha256"] = hashlib.sha256(
+            (library / "clientflow_release/transaction.py").read_bytes()
+        ).hexdigest()
 
     if "fresh_install_sha256" in proof_fields(req):
         from clientflow_release.builder import _create_installer_pyz

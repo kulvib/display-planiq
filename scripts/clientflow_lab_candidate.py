@@ -66,7 +66,8 @@ def locked_inputs(archive, snapshot, work):
     return result
 
 
-def build(work, archive, plan, commit, version, sequence):
+def build(work, archive, plan, commit, version, sequence, *, fixture_repo=None):
+    repo = fixture_repo or ROOT
     runtime = locked_inputs(archive, plan.target, work)
     out = work / "out"
     subprocess.run(
@@ -79,7 +80,7 @@ def build(work, archive, plan, commit, version, sequence):
             "--output-dir",
             str(out),
         ],
-        cwd=ROOT,
+        cwd=repo,
         check=True,
         timeout=300,
         env=dict(
@@ -95,7 +96,7 @@ def build(work, archive, plan, commit, version, sequence):
     candidate = out / (rid + "-candidate.tar")
     installer = out / f"clientflow-installer-{version}.pyz"
     digest = historical.sha256_file(candidate)[1]
-    reference = "CI-TEST-ONLY/PR/" + rid
+    reference = ("CI-TEST-ONLY/SIGNED/" if fixture_repo else "CI-TEST-ONLY/PR/") + rid
     bundle = work / "CI-TEST-ONLY.tar"
     manifest = historical.approve_bundle(
         candidate,
@@ -227,6 +228,9 @@ def replay(directory, lane):
             lab.service_guest(directory, snapshot, bundle, refs[plan.target_id])
         fresh = None
         if lane == lab.LANES - 1:
+            from scripts import clientflow_lab_cycle
+
+            clientflow_lab_cycle.run(media, refs, commit, snapshot, build, plan)
             rollback = server_preparation(media / (plan.target_id + ".tar"), refs[plan.target_id], snapshot)
             print("PR_ROLLBACK_PREPARATION=" + json.dumps(rollback, sort_keys=True), flush=True)
             fresh = subprocess.check_output(
