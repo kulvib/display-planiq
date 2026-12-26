@@ -2,7 +2,8 @@ name: ClientFlow technical release reconciliation
 
 "on":
   schedule:
-    - cron: "17,47 * * * *"
+    # Native release events remain primary. Keep one independent hourly fallback.
+    - cron: "47 * * * *"
   workflow_dispatch:
 
 permissions: {}

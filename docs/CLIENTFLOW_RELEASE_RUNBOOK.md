@@ -1949,8 +1949,15 @@ Do not weaken the required green CI or human merge boundary. A failed
 publisher leaves its evidence artifact available for explicit engineering
 review; no automatic overwrite or ambiguous retry.
 
-The separate technical reconciliation workflow uses a half-hourly fallback
-and an optional explicit engineering dispatch. It discovers exact canonical
+Normal release stages still use their native events. The independent
+technical reconciliation workflow runs hourly at :47 UTC (24 scheduled
+checks per day). A missed event can now wait up to 30 additional minutes
+for the next scheduled check, plus any Actions delay. For earlier recovery,
+dispatch `release-reconcile.yml` manually on main after the five-minute
+grace period. Both paths enforce the same checks. Live qualification
+remains independent at :13 UTC with all 33 required gates.
+
+The reconciliation workflow discovers exact canonical
 build, matrix, approval, archive and audit attempts, waits for incomplete
 work and refuses ambiguous or failed attempts. It prepares and uploads a
 durable per-stage intent before any explicit workflow dispatch, re-reads
