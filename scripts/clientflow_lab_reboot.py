@@ -23,7 +23,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "backend")]
 from scripts import clientflow_distribution_vm as vm
-from scripts import clientflow_lab_domains as domains
+from scripts import clientflow_lab_domains as domains, clientflow_lab_customer as customer
 from scripts import clientflow_lab_graphics as graphics
 from scripts.clientflow_lab_guest import PROTOCOL, SHA, check_request, proof_fields
 from scripts.prepare_clientflow_distribution_lab import build
@@ -103,7 +103,13 @@ def inputs(directory, lane):
         "Approved inventory changed",
     )
     by_id = {r["snapshot"]["target_release_id"]: r for r in rows}
-    batch = [by_id[s] for s in [*sources(plan, lane), plan.target_id]]
+    ids = [*sources(plan, lane), plan.target_id]
+    if os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+        from service1.clientflow_distribution_route import INTERMEDIATE
+
+        if INTERMEDIATE not in ids:
+            ids.append(INTERMEDIATE)
+    batch = [by_id[s] for s in ids]
     approved.fetch(directory / "media", batch, refs)
 
 
@@ -183,7 +189,10 @@ def prepare(directory):
 
 
 def make_seed(work, req, kit, media, *, pr_bundle=None):
-    require((pr_bundle is not None) == (req["protocol"] == domains.PROTOCOL), "Wrong VM media type")
+    require(
+        (pr_bundle is not None) == (req["protocol"] in (domains.PROTOCOL, customer.PROTOCOL)),
+        "Wrong VM media type",
+    )
     data = work / "user-data"
     meta = work / "meta-data"
     network = work / "network-config"
@@ -205,6 +214,7 @@ def make_seed(work, req, kit, media, *, pr_bundle=None):
             str(meta),
             str(kit),
             str(network),
+            *(["api.tar=" + str(kit.parent / "api.tar")] if req["protocol"] == customer.PROTOCOL else []),
             *(["graphics=" + str(kit.parent / "graphics")] if pr_bundle is not None else []),
             *[
                 name
@@ -276,6 +286,8 @@ def probe_devices(directory):
 
 def validate(proof, req, seen):
     sid = check_request(req)
+    if req["protocol"] == customer.PROTOCOL:
+        return customer.validate(req, proof, seen, DENIALS)
     boots = ["boot", "reboot"]
     if req["protocol"] == domains.PROTOCOL:
         boots.append("recovery_boot")
@@ -349,7 +361,7 @@ def diagnostics(path):
         json.dumps(
             dict(
                 markers=[m for m in markers if m in data],
-                stages=stages[-35:],
+                stages=stages[-95:],
                 frames=lines[-15:],
                 errors=errors[-8:],
             )
@@ -362,6 +374,8 @@ PROGRESS = ["prepare", "verified_media", "committed", "rebooted", "verified_rebo
 
 
 def stages(req):
+    if req["protocol"] == customer.PROTOCOL:
+        return customer.STAGES
     return (
         PROGRESS[:2] + ["initial", "recovery"] + PROGRESS[2:]
         if req["protocol"] == domains.PROTOCOL
@@ -406,6 +420,8 @@ def read_progress(path, req, *, complete=False):
     if not complete:
         return frames
     require(len(frames) == len(stages(req)), "Missing guest progress")
+    if req["protocol"] == customer.PROTOCOL:
+        return customer.collect(req, frames)
     extra = {}
     if req["protocol"] == domains.PROTOCOL:
         initial, restart = frames[2:4]
@@ -453,13 +469,13 @@ def execute(directory, plan, sid, kit_sha, seen):
     return run_guest(directory, req, sid, seen)
 
 
-def service_guest(directory, snapshot, bundle, reference):
+def service_guest(directory, snapshot, bundle, reference, *, fresh=False):
     require_host(directory)
     plan = matrix()
     vm.verified_file(directory / IMAGE, SHA)
     vm.verified_file(bundle, snapshot["bundle_sha256"], size=snapshot["bundle_size"])
     (chrome,) = (bundle.parent / "inputs").rglob("google-chrome-stable_*.deb")
-    graphics.prepare(directory, directory / IMAGE, chrome)
+    graphics.prepare(directory, directory / IMAGE, chrome, customer=fresh)
     req = dict(
         protocol=domains.PROTOCOL,
         uuid=str(uuid.uuid4()),
@@ -470,9 +486,20 @@ def service_guest(directory, snapshot, bundle, reference):
         image_sha256=SHA,
         kit_sha256=hashlib.sha256((directory / "kit.tar").read_bytes()).hexdigest(),
     )
+    if fresh:
+        from scripts.clientflow_lab_customer_media import package
+
+        req.update(
+            protocol=customer.PROTOCOL,
+            preparation="customer",
+            api_sha256=package(directory, bundle.parent / "inputs"),
+        )
     sid = check_request(req)
     require(shutil.disk_usage(directory).free > 6 * 1024**3, "Insufficient service VM scratch")
     case = run_guest(directory, req, sid, set(), pr_bundle=bundle)
+    if fresh:
+        print("PR_CUSTOMER_REBOOT=" + json.dumps(case, sort_keys=True), flush=True)
+        return
     require(
         reference["snapshot"] == plan.target
         and reference["downloaded_bytes_verified"] is True

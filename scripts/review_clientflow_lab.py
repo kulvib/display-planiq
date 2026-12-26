@@ -1,7 +1,8 @@
-"""Revalidate bounded I680 records from one successful PR run. No deployment authority."""
+"""Revalidate bounded I681 records from one successful PR run. No deployment authority."""
 
 import argparse
 from collections import Counter
+import uuid
 import json
 from pathlib import Path
 import re
@@ -94,6 +95,74 @@ def release_review(plan):
     )
 
 
+def review_routes(plan, records, commit, seen):
+    from service1.clientflow_distribution_route import retained_route
+
+    sources = {sid for sid in plan.sources if lab.vm.preparation(plan, sid) == lab.vm.ASSISTED}
+    require(
+        len(records) == len(sources) == 4 and {r["source"] for r in records} == sources,
+        "Incomplete retained delivery routes",
+    )
+    for record in records:
+        ops = record["operations"]
+        sid = record["source"]
+        require(
+            type(ops) is list
+            and len(set(ops)) == len(ops) == 2
+            and all(str(uuid.UUID(op)) == op and op not in seen for op in ops)
+            and lab.DIGEST.fullmatch(record["seal"])
+            and lab.fingerprint(record)
+            == lab.fingerprint(
+                dict(
+                    commit=commit,
+                    source=sid,
+                    route_sha256=lab.fingerprint(retained_route(plan, sid)),
+                    operations=ops,
+                    seal=record["seal"],
+                    permanent=3,
+                    downloads=2,
+                    host_health_simulated=True,
+                    deployment_authorized=False,
+                )
+            ),
+            "Invalid or reused retained path",
+        )
+        seen.update(ops)
+
+
+def rotation(plan, candidate, refs):
+    from service1.clientflow_distribution_route import INTERMEDIATE
+
+    require(
+        plan.retained == {INTERMEDIATE, SERVER, "clientflow-1.4.22-seq-1272"}
+        and candidate["target_release_id"] == TOP
+        and candidate["target_release_sequence"] == 1274,
+        "Unexpected retention policy",
+    )
+    projected = [INTERMEDIATE, SERVER, TOP]
+    pairs = {}
+    for kind, tid in (("server", SERVER), ("local", LOCAL)):
+        ref = refs[tid]
+        pairs[kind] = lab.fingerprint(
+            dict(
+                source=candidate,
+                target=ref["snapshot"],
+                target_manifest_sha256=ref["manifest_sha256"],
+                target_source_tree_sha256=ref["source_tree_sha256"],
+                transport=kind,
+            )
+        )
+    return dict(
+        review_only=True,
+        pr_candidate_inventory=projected,
+        release_slots=len(projected),
+        candidate_pair_fingerprints=pairs,
+        deletion_authorized=False,
+        publication_authorized=False,
+        rollback_authorized=False,
+    )
+
+
 def review(records, commit):
     require(
         re.fullmatch("[a-f0-9]{40}", commit)
@@ -102,6 +171,8 @@ def review(records, commit):
             "PR_CANDIDATE_LANE",
             "PR_ARCHIVE_PAIR",
             "PR_DOMAIN_REBOOT",
+            "PR_RETAINED_ROUTE",
+            "PR_CUSTOMER_REBOOT",
             "ARCHIVE_REBOOT_OBSERVED",
             "PR_ROLLBACK_PREPARATION",
             "PR_SIGNED_CYCLE",
@@ -201,6 +272,17 @@ def review(records, commit):
         and len({t["credential_sha256"] for t in transfers}) == 4,
         "Missing or mixed assisted transfers",
     )
+    (customer,) = records["PR_CUSTOMER_REBOOT"]
+    require(
+        customer["request"]["protocol"] == lab.customer.PROTOCOL
+        and customer["request"]["edge"] == edge
+        and customer["request"]["kit_sha256"] == domain["request"]["kit_sha256"]
+        and lab.fingerprint(customer)
+        == lab.fingerprint(lab.validate(customer["proof"], customer["request"], seen)),
+        "Customer installation differs from release review",
+    )
+    require(len({c["proof"]["identity_sha256"] for c in archives}) == 22, "Reused enrollment")
+    review_routes(plan, records["PR_RETAINED_ROUTE"], commit, seen)
     (rollback,) = records["PR_ROLLBACK_PREPARATION"]
     ref = refs[SERVER]
     require(
@@ -248,7 +330,11 @@ def review(records, commit):
         candidate_sha256=target["candidate_sha256"],
         pairs=len(pairs),
         reboots=Counter(a["preparation"] for a in archives),
-        distinct_boot_ids=47,
+        distinct_boot_ids=50,
+        customer_handoff=customer["final_status"],
+        registered_archive_identities=len(archives),
+        retained_delivery_routes=len(records["PR_RETAINED_ROUTE"]),
+        rotation=rotation(plan, candidate, refs),
         authenticated_assisted_deliveries=len(transfers),
         agents=domain["domain_agents"],
         required_services=domain["required_services"],

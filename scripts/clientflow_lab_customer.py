@@ -1,0 +1,599 @@
+"""Customer-flow proof for an isolated, NIC-less disposable KVM guest only."""
+
+from pathlib import Path
+import base64
+import hashlib
+import json
+import os
+import pty
+import pwd
+import re
+import secrets
+import select
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.error
+import urllib.request
+
+from scripts.clientflow_lab_api import HOST, DATA, ADMIN
+from scripts.clientflow_lab_domains import ROOT, PR_ID, AGENTS, command, mark, require, unit_scope
+from service1.clientflow_rotation_planning import fingerprint
+
+PROTOCOL = "clientflow-customer-reboot-v1"
+INSTALL = Path("/var/lib/clientflow/release/install-state.json")
+HANDOFF = INSTALL.with_name("customer-handoff.json")
+URL = "https://" + HOST
+BOOTSTRAP = Path("/usr/local/lib/clientflow-bootstrap")
+STAGES = ["prepare", "verified_media", "installed", "recovery", "approved", "rebooted", "verified_reboot"]
+ACCEPT = (
+    "lockdown_verified_before_reboot",
+    "kiosk_session_ready",
+    "nautilus_ready",
+    "ding_filemanager_ready",
+    "account_separation_ready",
+    "browser_boot_ready",
+    "browser_guard_ready",
+    "critical_services_ready",
+    "backend_approved_ready",
+)
+SUCCESS = {
+    "required_services": 14,
+    "sockets": 13,
+    "domains": 6,
+    "login": "gdm-wayland",
+    "early_approval": 409,
+    "final_status": "accepted",
+    "browser_countdown_seconds": 10,
+    "fixture_catalog": True,
+    "operator_fixture": True,
+}
+
+
+def repository(seed, digest):
+    """No WAN. The offline source contains only the packages verified by provision()."""
+    with (seed / "api.tar").open("rb") as f:
+        require(hashlib.file_digest(f, "sha256").hexdigest() == digest, "Changed server kit")
+        f.seek(0)
+        with tarfile.open(fileobj=f, mode="r:") as archive:
+            archive.extractall(ROOT, filter="data")
+    with tarfile.open(ROOT / "python-runtime-amd64.tar") as archive:
+        archive.extractall(ROOT, filter="data")
+    (ROOT / "python-runtime-amd64.tar").unlink()
+    for tree in (ROOT / "deps", ROOT / "python-3.13.14"):
+        for path in [tree, *tree.rglob("*")]:
+            if path.is_symlink():
+                continue
+            if path.is_dir() or path.stat().st_mode & 0o111:
+                path.chmod(0o755)
+            else:
+                path.chmod(0o644)
+    repo = Path("/var/local/cf-ubuntu")
+    shutil.copytree(seed / "graphics", repo)
+    repo.chmod(0o755)
+    for name in ("Packages", "InRelease", "archive.gpg"):
+        shutil.copyfile(ROOT / name, repo / name)
+        (repo / name).chmod(0o644)
+    for p in repo.glob("*.deb"):
+        p.chmod(0o644)
+    # Scope the lab key to the sole file source on this ephemeral image.
+    (Path("/etc/apt/apt.conf.d/99cf-offline")).write_text(
+        'Dir::Etc::sourcelist "/etc/apt/lab.list";\nDir::Etc::sourceparts "-";\nAPT::Update::Error-Mode "any";\n'
+    )
+    Path("/etc/apt/lab.list").write_text(f"deb [signed-by={repo}/archive.gpg] file:{repo} ./\n")
+    mark("apt_index")
+    command("apt-get", "update", timeout=120)
+
+
+def setup_api(req):
+    mark("api_setup")
+    with Path("/etc/hosts").open("a") as out:
+        print("\n127.0.0.1 " + HOST, file=out)
+    command("useradd", "-r", "-M", "-d", str(DATA), "-s", "/usr/sbin/nologin", "cflabapi")
+    DATA.mkdir(mode=0o700)
+    (DATA / "operator").write_text(secrets.token_urlsafe(48))
+    keys = {
+        k: base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
+        for k in (
+            "CLIENTFLOW_FRESH_INSTALL_AUTH_KEY_B64",
+            "CLIENTFLOW_ROOT_TERMINAL_KEY_B64",
+            "CLIENTFLOW_TERMINAL_AUTH_KEY_B64",
+            "CLIENTFLOW_REMOTE_DESKTOP_AUTH_KEY_B64",
+        )
+    }
+    keys.update(
+        SECRET_KEY=secrets.token_urlsafe(48),
+        CLIENTFLOW_ROOT_TERMINAL_KEY_ID="disposable",
+        LIVESTREAM_V2_CREDENTIAL_PEPPER=secrets.token_urlsafe(48),
+    )
+    (DATA / "environment.json").write_text(json.dumps(keys))
+    ca = Path("/usr/local/share/ca-certificates/cf-lab.crt")
+    ca.parent.mkdir(parents=True, exist_ok=True)
+    command(
+        "openssl",
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-days",
+        "1",
+        "-subj",
+        "/CN=Disposable offline CA",
+        "-addext",
+        "basicConstraints=critical,CA:TRUE",
+        "-keyout",
+        str(DATA / "ca.key"),
+        "-out",
+        str(ca),
+    )
+    ca.chmod(0o644)
+    command(
+        "openssl",
+        "req",
+        "-new",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-subj",
+        "/CN=" + HOST,
+        "-keyout",
+        str(DATA / "tls.key"),
+        "-out",
+        str(DATA / "tls.csr"),
+    )
+    (DATA / "extensions").write_text(
+        "subjectAltName=DNS:" + HOST + "\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\n"
+    )
+    command(
+        "openssl",
+        "x509",
+        "-req",
+        "-in",
+        str(DATA / "tls.csr"),
+        "-CA",
+        str(ca),
+        "-CAkey",
+        str(DATA / "ca.key"),
+        "-set_serial",
+        "1",
+        "-extfile",
+        str(DATA / "extensions"),
+        "-days",
+        "1",
+        "-out",
+        str(DATA / "tls.crt"),
+    )
+    (DATA / "ca.key").unlink()
+    command("update-ca-certificates", timeout=90)
+    for path in [DATA, *DATA.iterdir()]:
+        shutil.chown(path, user="cflabapi", group="cflabapi")
+    (ROOT / "candidate.json").write_text(json.dumps(req["edge"]["target"]))
+    (ROOT / "candidate.json").chmod(0o444)
+    os.link(ROOT / "target.tar", ROOT / (PR_ID + ".tar"))
+    service = Path("/etc/systemd/system/cf-lab-api.service")
+    service.write_text("""[Unit]
+Description=Isolated enrollment backend
+ConditionVirtualization=kvm
+After=local-fs.target
+[Service]
+User=cflabapi
+WorkingDirectory=/var/lib/cf-lab-api
+ExecStart=/opt/cf-lab/python-3.13.14/bin/python3 -IB /opt/cf-lab/scripts/clientflow_lab_api.py
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/cf-lab-api
+PrivateTmp=yes
+UMask=0077
+[Install]
+WantedBy=multi-user.target
+""")
+    service.chmod(0o644)
+    command("systemctl", "daemon-reload")
+    command("systemctl", "enable", "--now", service.name)
+
+
+def api(path, body=None, *, operator=False, expected=200):
+    req = urllib.request.Request(
+        URL + path,
+        data=None if body is None else json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    if operator:
+        req.add_header(ADMIN, (DATA / "operator").read_text())
+    try:
+        with urllib.request.urlopen(req, timeout=35) as response:
+            require(response.status == expected, "Unexpected API success")
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        mark("http_" + str(error.code))
+        require(error.code == expected, "Wrong API rejection")
+        return None
+
+
+def wait_for(predicate, timeout):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            if predicate():
+                return
+        except (FileNotFoundError, ConnectionError, urllib.error.URLError):
+            pass
+        time.sleep(2)
+    raise TimeoutError("Customer phase expired")
+
+
+def interactive(code):
+    # The unmodified customer launcher requires a real terminal and raw key input.
+    # No terminal bytes, temporary codes, cookies or HTTP response bodies leave the guest.
+    master, slave = pty.openpty()
+    child = subprocess.Popen(
+        ["/usr/bin/python3", "-IB", BOOTSTRAP / "clientflow-fresh-install"],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        close_fds=True,
+    )
+    os.close(slave)
+    steps = [
+        (b"Lokation/rum", b"\n", "customer_code"),
+        (b"Indtast aktiveringskode:", code[3:].replace("-", "").encode() + b"\r", "customer_install"),
+        (b"Vil du genstarte nu?", b"n\n", "customer_pending"),
+    ]
+    output = b""
+    end = time.monotonic() + 480
+    try:
+        while time.monotonic() < end:
+            if not select.select([master], [], [], 1)[0]:
+                if child.poll() is not None:
+                    break
+                continue
+            try:
+                chunk = os.read(master, 8192)
+            except OSError:
+                break
+            if not chunk:
+                break
+            output = (output + chunk)[-24000:]
+            if steps and steps[0][0] in output:
+                _, payload, step = steps.pop(0)
+                mark(step)
+                output = b""
+                os.write(master, payload)
+        require(child.wait(timeout=10) == 0 and not steps, "Installer did not reach pending")
+    except Exception:
+        for i in re.findall(rb'File "[^"]*/([a-z0-9_-]+(?:\.py)?)", line ([0-9]+)', output)[-6:]:
+            mark(b"_".join(i).decode())
+        for s in (
+            "NetworkManager",
+            "Traceback",
+            "SSL",
+            "Claim",
+            "HTTP Error",
+            "Fejl",
+            "mangler",
+            "reboot",
+            "factory",
+            "apt-get",
+            "unknown",
+            "Backend",
+            "permission",
+            "Verificerer",
+            "Sudo",
+            "Kiosk",
+            "systemd",
+            "Stager",
+            "credentials",
+            "integrity",
+            "pending_manual_activation",
+            "activation waiter",
+            "defekt",
+            "ikke gyldig",
+            "canonical",
+        ):
+            if s.encode() in output:
+                mark("terminal_" + s.replace(" ", "_"))
+        raise
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait()
+        os.close(master)
+
+
+def enroll(req):
+    from scripts import clientflow_lab_graphics
+    from clientflow_release import accounts
+
+    clientflow_lab_graphics.provision(req["graphics_sha256"], mark, api=req["api_sha256"])
+    mark("network")
+    command("systemctl", "start", "NetworkManager")
+    mark("veth")
+    command("ip", "link", "add", "cfwire", "type", "veth", "peer", "name", "cfpeer")
+    command("ip", "link", "set", "cfpeer", "up")
+    command("udevadm", "settle", "--timeout=20")
+    mark("nm_profile")
+    command("nmcli", "device", "set", "cfwire", "managed", "yes")
+    command(
+        "nmcli",
+        "connection",
+        "add",
+        "type",
+        "ethernet",
+        "ifname",
+        "cfwire",
+        "con-name",
+        "cf-isolated",
+        "ipv4.method",
+        "manual",
+        "ipv4.addresses",
+        "192.0.2.1/30",
+        "ipv4.never-default",
+        "yes",
+        "ipv6.method",
+        "disabled",
+    )
+    command("nmcli", "connection", "up", "cf-isolated")
+    require(not command("ip", "route", "show", "default").strip(), "Unexpected egress")
+    setup_api(req)
+    mark("factory")
+    accounts.provision_human_accounts(prompt_admin_password=False, admin_password=secrets.token_urlsafe(32))
+    command("useradd", "-m", "-s", "/bin/bash", "cfoperator")
+    sys.path.insert(0, str(ROOT / "client/bootstrap"))
+    import clientflow_bootstrap_common as common
+
+    for name in (
+        "planiq-display-mark.png",
+        "planiq-display-mark-on-dark.png",
+        "planiq-display-desktop-wallpaper-3840x2160.png",
+    ):
+        shutil.copyfile(
+            ROOT / "frontend/public/brand/planiq-display" / name, ROOT / "client/bootstrap" / name
+        )
+    common.install_persistent_bootstrap(ROOT / "client/bootstrap")
+    common.prepare_factory_graphical_login()
+    common.install_customer_activation_sudoers()
+    common.write_factory_state(
+        client_name="Disposable kiosk", operator_user="cfoperator", handoff_ready=True
+    )
+    mark("backend")
+    wait_for(lambda: api("/health")["status"] == "ok", 70)
+    code = api("/api/admin/enrollment-tokens", dict(expires_in_hours=1), operator=True, expected=201)[
+        "code"
+    ]
+    mark("customer_prompt")
+    interactive(code)
+    mark("pending_state")
+    state = json.loads(INSTALL.read_bytes())
+    require(
+        state["status"] == "pending_manual_activation"
+        and state["fresh_install_binding"]["bundle_sha256"] == req["edge"]["target"]["bundle_sha256"]
+        and not os.path.lexists("/opt/clientflow/active")
+        and not Path("/etc/sudoers.d/clientflow-factory-activation").exists(),
+        "Wrong pending state",
+    )
+    api("/api/clients/1/approve", {"kiosk_url": URL + "/screen"}, operator=True, expected=409)
+    require(
+        not Path("/var/lib/clientflow-bootstrap/pending-approved-bundle.tar").exists(), "Cache not retired"
+    )
+
+
+def identities():
+    result = {}
+    for name in AGENTS:
+        row = json.loads(Path("/etc/clientflow/credentials", name + ".json").read_bytes())
+        require(
+            row["domain"] == name and row["backend_url"] == URL and row["client_id"] == 1,
+            "Unexpected client",
+        )
+        result[name] = {k: row[k] for k in ("client_id", "credential_id", "domain", "client_secret")}
+    require(len({v["credential_id"] for v in result.values()}) == 6, "Duplicate domain")
+    return result
+
+
+def approval_ready():
+    return "/api/client-auth/approval-readiness 200" in (DATA / "events").read_text().splitlines()
+
+
+def verify_credentials(approved):
+    for name, row in identities().items():
+        route = {"remote_desktop": "remote-desktop", "terminal": "terminal"}.get(name, "client")
+        token = api("/api/" + route + "-auth/token", row, expected=200 if approved else 401)
+        if approved:
+            require(
+                token["client_id"] == 1
+                and token["credential_id"] == row["credential_id"]
+                and token["domain"] == name
+                and token["access_token"],
+                "Mixed domain proof",
+            )
+
+
+def verify_handoff(payload, previous, current):
+    require(
+        previous != current
+        and payload["pre_reboot_boot_id"] == previous
+        and payload["accepted_boot_id"] == current
+        and payload["status"] == "accepted"
+        and payload["kiosk_lockdown_status"] == "applied"
+        and payload["browser_boot_countdown_seconds"] == 10
+        and all(payload[k] is True for k in ACCEPT),
+        "Incomplete post-reboot acceptance",
+    )
+
+
+def run(req, phase, boot, emit):
+    from clientflow_release import transaction as tx
+    from scripts import clientflow_lab_seat as seat
+
+    if phase == "prepare":
+        enroll(req)
+        state = json.loads(INSTALL.read_bytes())
+        require(state["preclaim_boot_id"] == boot, "Preclaim changed boot")
+        initial = dict(boot=boot, identity=fingerprint(identities()), install_id=state["install_id"])
+        (ROOT / "initial.json").write_text(json.dumps(initial))
+        os.sync()
+        emit(req, "installed", identity=initial["identity"])
+        command("systemctl", "--no-block", "reboot")
+        return
+    initial = json.loads((ROOT / "initial.json").read_bytes())
+    state = json.loads(INSTALL.read_bytes())
+    require(
+        initial["identity"] == fingerprint(identities())
+        and initial["install_id"] == state["install_id"]
+        and initial["boot"] != boot,
+        "Registration changed",
+    )
+    mark("wait_api")
+    wait_for(lambda: api("/health")["status"] == "ok", 180)
+    if phase == "recovery":
+        mark("wait_gdm")
+        wait_for(approval_ready, 180)
+        require(
+            command("systemctl", "is-active", "display-manager").strip() == "active"
+            and not os.path.lexists("/opt/clientflow/active"),
+            "Expected pending GDM session",
+        )
+        mark("pending_domains")
+        verify_credentials(False)
+        mark("approve")
+        api("/api/clients/1/approve", {"kiosk_url": URL + "/screen"}, operator=True)
+        (ROOT / "before.json").write_text(json.dumps(dict(boot=boot)))
+        os.sync()
+        emit(req, "approved", identity=initial["identity"])
+        mark("wait_automatic_reboot")
+        time.sleep(320)
+        raise TimeoutError("Activation did not reboot")
+    previous = json.loads((ROOT / "before.json").read_bytes())["boot"]
+    mark("final_acceptance")
+    wait_for(lambda: json.loads(HANDOFF.read_bytes())["status"] == "accepted", 270)
+    accepted = json.loads(HANDOFF.read_bytes())
+    verify_handoff(accepted, previous, boot)
+    verify_credentials(True)
+    mark("confirm_handoff")
+    state = json.loads(INSTALL.read_bytes())
+    require(
+        state["status"] == "activated"
+        and "credential_seed_b64" not in state
+        and state["activated_release_id"] == PR_ID
+        and tx.install_coordinator.snapshot() is None
+        and not (BOOTSTRAP / "clientflow-fresh-install").exists(),
+        "Bootstrap not retired",
+    )
+    try:
+        pwd.getpwnam("cfoperator")
+    except KeyError:
+        pass
+    else:
+        raise RuntimeError("Temporary account retained")
+    layout = tx.Layout()
+    tx._health_check(layout, PR_ID, timeout=60)
+    unit_scope(tx, layout.releases / PR_ID)
+    seat.verify_gui(layout.releases / PR_ID)
+    emit(
+        req,
+        "verified_reboot",
+        identity=initial["identity"],
+        handoff=fingerprint(accepted),
+        state=fingerprint(tx.load_state(layout)),
+    )
+    command("systemctl", "--no-block", "poweroff")
+
+
+def collect(req, frames):
+    start, media, pending, second, approved, final, accepted = frames
+    require(
+        set(start) == set(second) == set(final) == {"boot"}
+        and media == {}
+        and pending == approved
+        and set(pending) == {"identity"}
+        and set(accepted) == {"identity", "handoff", "state"}
+        and accepted["identity"] == pending["identity"],
+        "Changed registration",
+    )
+    return dict(
+        request_sha256=fingerprint(req),
+        boot=start["boot"],
+        approval_boot=second["boot"],
+        reboot=final["boot"],
+        **accepted,
+    )
+
+
+def validate(req, proof, seen, denials):
+    import uuid
+
+    boots = ("boot", "approval_boot", "reboot")
+    ids = {proof.get(k) for k in boots}
+    digests = {"identity", "handoff", "state"}
+    require(
+        set(proof) == {*boots, *digests, "request_sha256"}
+        and proof["request_sha256"] == fingerprint(req)
+        and all(re.fullmatch("[a-f0-9]{64}", proof[k]) for k in digests)
+        and all(str(uuid.UUID(proof[k])) == proof[k] for k in boots)
+        and len(ids | {req["nonce"], req["uuid"]}) == 5
+        and not seen.intersection({*ids, req["nonce"], req["uuid"]}),
+        "Invalid customer proof",
+    )
+    seen.update([*ids, req["nonce"], req["uuid"]])
+    return dict(request=req, proof=proof, **SUCCESS, **denials)
+
+
+def diagnostics():
+    # Keep logs private even on setup failure. Emit only fixed tags and source locations.
+    for name in (
+        "cf-lab-api",
+        "gdm",
+        "clientflow-first-activation",
+        "clientflow-preactivation-gui",
+        "clientflow-post-final-reboot-acceptance",
+        "clientflow-display-agent",
+        "clientflow-display-runtime",
+        "clientflow-kiosk-lockdown-broker",
+    ):
+        try:
+            status = command("systemctl", "show", name, "-p", "ActiveState", "--value").strip()
+            if status in {"activating", "inactive", "failed", "active", "deactivating"}:
+                mark(name.replace("-", "_") + "_" + status)
+            logs = command("journalctl", "-b", "--no-pager", "-o", "cat", "-n", "90", "-u", name)
+            for tag in (
+                "Traceback",
+                "ModuleNotFoundError",
+                "Permission denied",
+                "no such table",
+                "No such file",
+                "Wayland",
+                "activation",
+                "token",
+                "Exception",
+                "readiness",
+                "session",
+                "Lockdown",
+                "lockdown",
+                "D-Bus",
+                "Browser",
+                "Nautilus",
+                "kiosk-URL",
+                "Chrome",
+                "approval",
+                "configuration",
+                "SSL",
+                "systemctl",
+                "Failed to",
+                "timed out",
+                "TimeoutError",
+                "FileManager1",
+            ):
+                if tag in logs:
+                    mark(re.sub("[^a-zA-Z0-9]", "_", tag))
+            for path, num in re.findall(r'File "[^"]*/([a-z0-9_-]+)(?:\.py)?", line (\d+)', logs)[-5:]:
+                mark(path.replace("-", "_") + "_" + num)
+            for module in re.findall(r"No module named '([a-zA-Z0-9_.]+)'", logs)[-2:]:
+                mark("missing_" + module.replace(".", "_"))
+        except (OSError, subprocess.SubprocessError):
+            mark("journal_unavailable")

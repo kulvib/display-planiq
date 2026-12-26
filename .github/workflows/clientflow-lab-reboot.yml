@@ -6,6 +6,7 @@ name: ClientFlow disposable archive reboot
     paths:
       - '.github/workflows/clientflow-lab-reboot.yml'
       - 'scripts/clientflow_lab_*.py'
+      - 'client/bootstrap/**'
       - 'client/VERSION'
       - 'client/release/release-input.json'
       - 'client/release/lib/clientflow_release/cli.py'
@@ -56,7 +57,7 @@ jobs:
           test "$(nproc)" -ge 4
           test -c /dev/kvm || { echo 'KVM device unavailable on this runner'; exit 3; }
           sudo apt-get -q update
-          sudo apt-get install -y --no-install-recommends --no-upgrade acl fdisk e2fsprogs genisoimage ovmf qemu-system-x86 qemu-utils
+          sudo apt-get install -y --no-install-recommends --no-upgrade acl apt-utils gnupg fdisk e2fsprogs genisoimage ovmf qemu-system-x86 qemu-utils
           # Device ACLs can be lost when the runner refreshes the KVM device.
           # The system group is confined to this ephemeral job VM.
           sudo usermod -aG kvm "$(id -un)"
@@ -81,7 +82,7 @@ jobs:
           "$RUNNER_TEMP/cf-delivery/bin/python" -m pip install --disable-pip-version-check --require-hashes -r backend/requirements.lock.txt
           "$RUNNER_TEMP/cf-delivery/bin/python" -IB scripts/clientflow_lab_delivery.py "$RUNNER_TEMP/cf-lab" "$LANE"
           python -m pip install --disable-pip-version-check --no-deps --require-hashes --only-binary=:all: -r client/release/release-build-requirements.lock.txt
-          if [ "$LANE" = 2 ]; then
+          if [ "$LANE" = 2 ] || [ "$LANE" = 3 ]; then
             sg kvm -c 'export LD_LIBRARY_PATH="$pythonLocation/lib"; python -IB scripts/clientflow_lab_candidate.py "$RUNNER_TEMP/cf-lab" "$LANE"'
           else
             python -IB scripts/clientflow_lab_candidate.py "$RUNNER_TEMP/cf-lab" "$LANE"

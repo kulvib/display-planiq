@@ -22,7 +22,7 @@ from service1.clientflow_distribution import matrix, DIGEST
 from service1.clientflow_managed_release_registry import require
 from service1.clientflow_rotation_planning import fingerprint
 from scripts import clientflow_legacy_preparation as bridge
-from scripts import clientflow_lab_domains as domains
+from scripts import clientflow_lab_domains as domains, clientflow_lab_customer as customer
 from scripts.clientflow_distribution_vm import PORT, unique_pairs
 
 WORK = Path("/cf")
@@ -34,7 +34,7 @@ ENV = dict(
     PATH="/usr/sbin:/usr/bin:/sbin:/bin", LANG="C.UTF-8", PIP_CONFIG_FILE="/dev/null", PIP_NO_INDEX="1"
 )
 SHA = "8800651811af9a85465ad1d552add729947bb16488dddb4a9b5305a3d97332b2"
-PROTOCOL = "clientflow-archive-reboot-v3"
+PROTOCOL = "clientflow-archive-reboot-v4"
 
 
 def check_request(req):
@@ -66,19 +66,26 @@ def check_request(req):
             and receipt["replay_status"] == 403,
             "Invalid assisted transfer",
         )
-    if req["protocol"] == domains.PROTOCOL:
+    if req["protocol"] == customer.PROTOCOL:
+        fields.add("api_sha256")
+        require(DIGEST.fullmatch(req.get("api_sha256", "")), "Missing API media")
+    if req["protocol"] in (domains.PROTOCOL, customer.PROTOCOL):
         fields.add("graphics_sha256")
         require(DIGEST.fullmatch(req.get("graphics_sha256", "")), "Missing graphics media")
     require(
         set(req) == fields
         and req["image_sha256"] == SHA
-        and req["protocol"] in (PROTOCOL, domains.PROTOCOL)
+        and req["protocol"] in (PROTOCOL, domains.PROTOCOL, customer.PROTOCOL)
         and str(uuid.UUID(req["uuid"])) == req["uuid"]
         and all(DIGEST.fullmatch(req[k]) for k in ("nonce", "image_sha256", "kit_sha256")),
         "Unexpected lab request",
     )
-    if req["protocol"] == domains.PROTOCOL:
-        require(req["preparation"] == "domain_services", "Wrong service test request")
+    if req["protocol"] in (domains.PROTOCOL, customer.PROTOCOL):
+        require(
+            req["preparation"]
+            == ("domain_services" if req["protocol"] == domains.PROTOCOL else "customer"),
+            "Wrong service test request",
+        )
         domains.check_edge(plan, req["edge"])
         return sid
     require(
@@ -131,10 +138,43 @@ def archive_user(req, phase):
             payload.assert_unchanged()
         bridge.checked_library(root, source)
         tx.prepare_runtime(root, manifest)
+        print("CF_PHASE_enroll", file=sys.stderr, flush=True)
+        issued = domains.enroll(WORK, layout.path("/etc/clientflow"), source, manifest)
+        require(
+            issued == domains.credentials(WORK, layout.path("/etc/clientflow")),
+            "Wrong persisted credentials",
+        )
     else:
         require(phase == "rebooted", "Unknown guest phase")
         root = layout.releases / tid
         bridge.checked_library(root, target)
+
+    def registration():
+        _, credentials = domains.credentials(WORK, layout.path("/etc/clientflow"))
+        identity = tx.load_secure_json(
+            layout.path("/etc/clientflow/identity.json"), forbidden_mode_bits=0o077
+        )
+        require(
+            identity
+            == dict(
+                schema_version=1,
+                client_id=424242,
+                kiosk_user="clientflow-kiosk",
+                terminal_credential_id=credentials["terminal"]["credential_id"],
+            ),
+            "Identity changed",
+        )
+        return fingerprint(
+            dict(
+                identity=identity,
+                credentials=credentials,
+                update=tx.load_secure_json(
+                    layout.path("/etc/clientflow/update/credential.json"), forbidden_mode_bits=0o077
+                ),
+            )
+        )
+
+    before = registration()
 
     def invoke(what, expected=0):
         print("CF_PHASE_" + what, file=sys.stderr, flush=True)
@@ -190,11 +230,10 @@ def archive_user(req, phase):
     result = dict(
         seal=seal,
         state_sha256=fingerprint(state),
-        identity_sha256=hashlib.sha256(
-            layout.path("/etc/clientflow/identity.json").read_bytes()
-        ).hexdigest(),
+        identity_sha256=before,
     )
 
+    require(before == registration(), "Enrolled credentials changed during transaction")
     if req["preparation"] == bridge.ASSISTED:
         library = bridge.checked_library(layout.releases / tid, target)
         result["approved_preparer_sha256"] = hashlib.sha256(
@@ -265,7 +304,7 @@ def boundary():
     require(0 < len(raw) <= 16384, "Unexpected request size")
     req = json.loads(raw, object_pairs_hook=unique_pairs)
     check_request(req)
-    installed = req["protocol"] == domains.PROTOCOL and INITIAL.is_file()
+    installed = req["protocol"] in (domains.PROTOCOL, customer.PROTOCOL) and INITIAL.is_file()
     for path in (Path("/etc/clientflow"), Path("/opt/clientflow")):
         require(
             (path.is_dir() and not path.is_symlink() and path.stat().st_uid == 0)
@@ -319,6 +358,9 @@ def supervise():
                 check_media(ROOT / (name + ".tar"), req["edge"][name])
             emit(req, "verified_media")
         print("CF_RUNNING_" + phase, flush=True)
+        if req["protocol"] == customer.PROTOCOL:
+            customer.run(req, phase, current, emit)
+            return
         if req["protocol"] == domains.PROTOCOL:
             proof = domains.exercise(req, phase)
         else:
@@ -363,7 +405,7 @@ def supervise():
         frames = re.findall(r'File "[^"]*/([a-zA-Z0-9_]+\.py)", line (\d+)', stderr)
         classes = re.findall(r"\b([A-Za-z]+Error|RegistryDenied):", stderr)
         phases = re.findall(r"CF_PHASE_(source|stage|recover|rebooted|fresh)", stderr)
-        if req["protocol"] == domains.PROTOCOL:
+        if req["protocol"] in (domains.PROTOCOL, customer.PROTOCOL):
             from scripts import clientflow_lab_seat
 
             cause = error
@@ -379,6 +421,8 @@ def supervise():
                     break
             phases = domains.STEPS[-10:]
             clientflow_lab_seat.diagnostics()
+            if req["protocol"] == customer.PROTOCOL:
+                customer.diagnostics()
         else:
             traceback.print_exc()
         print("CF_PROOF_ERROR_" + type(error).__name__, flush=True)

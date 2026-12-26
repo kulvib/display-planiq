@@ -79,7 +79,26 @@ def platform_packages(status):
     return sorted(set(names).union(PACKAGES))
 
 
-def prepare(directory, cloud, chrome):
+CUSTOMER = (
+    "network-manager",
+    "gnome-session-bin",
+    "xwayland",
+    "nautilus",
+    "ubuntu-settings",
+    "gnome-shell-extension-desktop-icons-ng",
+    "ca-certificates",
+    "curl",
+    "gnome-session",
+    "accountsservice",
+    "dconf-cli",
+    "gdm3",
+    "dbus-x11",
+    "pipewire",
+    "wireplumber",
+)
+
+
+def prepare(directory, cloud, chrome, *, customer=False):
     lock = Path(__file__).resolve().parents[1] / "client/release/runtime-platform-inputs.lock.json"
     (package,) = [
         pkg
@@ -153,6 +172,7 @@ def prepare(directory, cloud, chrome):
                 "-qy",
                 "install",
                 *platform_packages(status.read_bytes()),
+                *(CUSTOMER if customer else []),
                 str(chrome),
             ],
             check=True,
@@ -164,10 +184,10 @@ def prepare(directory, cloud, chrome):
         for i, path in enumerate(sorted(cache.glob("*.deb"))):
             require(not path.name.startswith("google-chrome-"), "Unexpected external Chrome source")
             path.rename(dest / f"{i:04d}.deb")
-        print("PR_GNOME_MEDIA=" + inventory(dest), flush=True)
+        print(("PR_CUSTOMER_MEDIA=" if customer else "PR_GNOME_MEDIA=") + inventory(dest), flush=True)
 
 
-def provision(expected, mark):
+def provision(expected, mark, *, api=None):
     # Called only by the verified first-boot service supervisor. Mount the
     # read-only ISO again, verify the entire package set before invoking dpkg.
     seed = Path("/run/cf-seed")
@@ -178,6 +198,10 @@ def provision(expected, mark):
     try:
         media = seed / "graphics"
         require(not media.is_symlink() and inventory(media) == expected, "Changed desktop media")
+        if api:
+            from scripts.clientflow_lab_customer import repository
+
+            repository(seed, api)
         mark("desktop_packages")
         # No repository indexes, remote sources, recommendations, service
         # environment or package removals in the disposable guest.

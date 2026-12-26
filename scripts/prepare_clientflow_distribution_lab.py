@@ -28,6 +28,14 @@ FILES = {
     "scripts/clientflow_lab_desktop.py",
     "scripts/clientflow_lab_graphics.py",
     "scripts/clientflow_lab_seat.py",
+    "scripts/clientflow_lab_api.py",
+    "scripts/clientflow_lab_customer.py",
+    "client/bootstrap/clientflow-fresh-install",
+    "client/bootstrap/clientflow-factory-prepare",
+    "client/bootstrap/clientflow_bootstrap_common.py",
+    "frontend/public/brand/planiq-display/planiq-display-mark.png",
+    "frontend/public/brand/planiq-display/planiq-display-mark-on-dark.png",
+    "frontend/public/brand/planiq-display/planiq-display-desktop-wallpaper-3840x2160.png",
     "client/runtime/clientflow_runtime/display_resolution.py",
     "scripts/clientflow_lab_install.py",
     "scripts/clientflow_lab_transaction.py",
@@ -53,7 +61,7 @@ REQUIRED = FILES | {
 def allowed(path):
     return path in FILES or bool(
         re.fullmatch(
-            r"(?:backend/(?:service1|clientflow_release_format)|client/release/lib/clientflow_release)/[A-Za-z0-9_]+\.py"
+            r"(?:backend/(?:service1|service1/routers|clientflow_release_format)|client/release/lib/clientflow_release)/[A-Za-z0-9_]+\.py"
             r"|backend/service1/clientflow_[A-Za-z0-9_.-]+\.json",
             path,
         )

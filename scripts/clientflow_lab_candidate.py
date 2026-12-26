@@ -230,6 +230,7 @@ def replay(directory, lane):
         if lane == lab.LANES - 1:
             from scripts import clientflow_lab_cycle
 
+            lab.service_guest(directory, snapshot, bundle, refs[plan.target_id], fresh=True)
             clientflow_lab_cycle.run(media, refs, commit, snapshot, build, plan)
             rollback = server_preparation(media / (plan.target_id + ".tar"), refs[plan.target_id], snapshot)
             print("PR_ROLLBACK_PREPARATION=" + json.dumps(rollback, sort_keys=True), flush=True)

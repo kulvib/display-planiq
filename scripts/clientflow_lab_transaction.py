@@ -48,7 +48,13 @@ def exercise(request, phase):
     coordination = layout.path("/var/lib/clientflow/install-coordinator")
     binding = dict(owner="update_clientflow", operation_id=request["uuid"], root=coordination)
     identity = layout.path("/etc/clientflow/identity.json")
-    expected = {"client_id": 424242, "kiosk_user": "ci-kiosk"}
+    expected = json.loads(identity.read_bytes())
+    require(
+        expected["client_id"] == 424242
+        and expected["kiosk_user"] == "clientflow-kiosk"
+        and str(uuid.UUID(expected["terminal_credential_id"])) == expected["terminal_credential_id"],
+        "Not enrolled",
+    )
 
     def stage(name, snapshot):
         return tx.stage_bundle(
@@ -67,7 +73,6 @@ def exercise(request, phase):
         state["staged_release_id"] = None
         layout.active.symlink_to("releases/" + sid)
         tx.save_state(layout, state)
-        tx.atomic_write_json(identity, expected, mode=0o600)
         tx.install_coordinator.claim(**binding)
         return
     require(json.loads(identity.read_bytes()) == expected, "Identity changed")
@@ -134,7 +139,7 @@ def exercise(request, phase):
             value == layout and release in (layout.releases / tid, layout.releases / sid),
             "Definition layout changed",
         )
-        return apply(value, release, kiosk_user="ci-kiosk", kiosk_uid=424243, client_id=424242)
+        return apply(value, release, kiosk_user="clientflow-kiosk", kiosk_uid=424243, client_id=424242)
 
     def runtime(value, rid, *, timeout):
         require(value == layout and rid in (sid, tid), "Unexpected runtime")
