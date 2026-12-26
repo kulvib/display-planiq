@@ -23,7 +23,8 @@ def require(ok, message):
 
 
 def gui():
-    code = runpy.run_path(str(ROOT / "client/libexec/local-gui"))
+    # GTK derives GType names from the Python module. The default <run_path> is invalid.
+    code = runpy.run_path(str(ROOT / "client/libexec/local-gui"), run_name="clientflow_local_gui")
     app = code["ClientFlowApplication"]()
     loop = code["GLib"]
     seen = []
@@ -37,20 +38,22 @@ def gui():
             display = window.get_display()
             monitor = display.get_monitors().get_item(0).get_geometry()
             status = json.loads(code["GUI_STATUS_PATH"].read_bytes())
+            require(display.__gtype__.name == "GdkWaylandDisplay", "Unexpected display backend")
+            require((monitor.width, monitor.height) == SIZE, "Wrong logical dimensions")
             require(
-                display.__gtype__.name == "GdkWaylandDisplay"
-                and (monitor.width, monitor.height) == SIZE
-                and window.get_surface().get_mapped()
-                and window.get_width() > 0
-                and window.get_height() > 0
-                and not window.get_deletable()
+                window.get_surface().get_mapped() and window.get_width() > 0 and window.get_height() > 0,
+                "No visible GTK surface",
+            )
+            require(
+                not window.get_deletable()
                 and not window.start_button.get_sensitive()
-                and not window.stop_button.get_sensitive()
-                and len(window.calendar_labels) == 7
-                and status["pid"] == os.getpid()
-                and status["state"] == "running"
-                and not status["error"],
-                "Unexpected preactivation state",
+                and not window.stop_button.get_sensitive(),
+                "Unlocked preactivation controls",
+            )
+            require(len(window.calendar_labels) == 7, "Missing calendar rows")
+            require(
+                status["pid"] == os.getpid() and status["state"] == "running" and not status["error"],
+                "GUI failed its preactivation health check",
             )
             if not seen:
                 seen.append(status["updated_at"])

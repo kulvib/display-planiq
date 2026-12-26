@@ -2,7 +2,6 @@
 from contextlib import contextmanager
 from copy import deepcopy
 import os
-from uuid import uuid4
 
 import pytest
 
@@ -39,6 +38,7 @@ def scenario(tmp_path, monkeypatch, *, absent=False):
         candidate.mkdir()
         (candidate/"release-manifest.json").write_bytes(manifest)
         (candidate/"server-marker").write_text("reconstructed from Server")
+        candidate.chmod(0o555)
         yield candidate,deepcopy(record)
     monkeypatch.setattr(stage,"prepare_server_candidate",reconstruct)
     monkeypatch.setattr(publication,"_bounded_source_tree",lambda path:"a"*64)
@@ -80,6 +80,7 @@ def test_server_install_preparation_recovers_without_changing_active_or_highwate
 
 def test_server_replacement_recovers_after_parking_existing_copy(tmp_path,monkeypatch):
     layout,before,config,central,downloads=scenario(tmp_path,monkeypatch)
+    (layout.releases/OLDER).chmod(0o555)
     def interrupt(stage):
         if stage=="server_old_parked":
             raise InterruptedError(stage)
@@ -101,3 +102,27 @@ def test_server_cancelled_before_download_preserves_original_inventory(tmp_path,
     assert txn.load_state(layout)==before
     assert not prep.has_pending(layout)
     assert install_coordinator.snapshot(root=prep._root(layout)) is None
+
+def test_sealed_server_rename_checks_inode_and_reseals_on_error(tmp_path, monkeypatch):
+    layout, _, _, _, _ = scenario(tmp_path, monkeypatch)
+    src = layout.releases / OLDER
+    src.chmod(0o555)
+    owner = os.geteuid()
+    dst = layout.install_root / "parked"
+    active = layout.releases / ACTIVE
+    with pytest.raises(txn.TransactionError):
+        publication._move_directory(layout, active, dst, publication._identity(active, owner), owner)
+    assert active.is_dir() and not dst.exists()
+    identity = publication._identity(src, owner)
+    with pytest.raises(txn.TransactionError):
+        publication._move_directory(layout, src, dst, [identity[0], identity[1] + 1], owner)
+    assert src.stat().st_mode & 0o777 == 0o555
+    def fail(*args):
+        raise InterruptedError("move")
+    with monkeypatch.context() as m:
+        m.setattr(publication.os, "replace", fail)
+        with pytest.raises(InterruptedError):
+            publication._move_directory(layout, src, dst, identity, owner)
+    assert src.stat().st_mode & 0o777 == 0o555 and not dst.exists()
+    publication._move_directory(layout, src, dst, identity, owner)
+    assert dst.stat().st_mode & 0o777 == 0o555 and publication._identity(dst, owner) == identity
