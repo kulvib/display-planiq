@@ -15,6 +15,14 @@ from service1.clientflow_rotation_planning import fingerprint
 
 PACKAGES = (
     "gnome-shell",
+    "gnome-settings-daemon",
+    "gdm3",
+    "ubuntu-session",
+    "dbus-user-session",
+    "libpam-systemd",
+    "kbd",
+    "sudo",
+    "xdg-utils",
     "libgl1-mesa-dri",
     "dbus-daemon",
     "libglib2.0-bin",
@@ -71,7 +79,21 @@ def platform_packages(status):
     return sorted(set(names).union(PACKAGES))
 
 
-def prepare(directory, cloud):
+def prepare(directory, cloud, chrome):
+    lock = Path(__file__).resolve().parents[1] / "client/release/runtime-platform-inputs.lock.json"
+    (package,) = [
+        pkg
+        for pkg in json.loads(lock.read_bytes())["platform_artifacts"]
+        if pkg["package"] == "google-chrome-stable"
+    ]
+    require(
+        chrome.resolve(strict=True) == chrome
+        and chrome.name == package["file"]
+        and chrome.stat().st_size == package["size"],
+        "Unexpected Chrome package",
+    )
+    with chrome.open("rb") as f:
+        require(hashlib.file_digest(f, "sha256").hexdigest() == package["sha256"], "Wrong Chrome bytes")
     require(
         os.geteuid() != 0 and shutil.disk_usage(directory).free > 10 * 1024**3,
         "Nonroot desktop scratch required",
@@ -131,13 +153,16 @@ def prepare(directory, cloud):
                 "-qy",
                 "install",
                 *platform_packages(status.read_bytes()),
+                str(chrome),
             ],
             check=True,
             timeout=900,
+            env=dict(PATH="/usr/sbin:/usr/bin:/sbin:/bin", LANG="C.UTF-8"),
         )
         dest = directory / "graphics"
         dest.mkdir()
         for i, path in enumerate(sorted(cache.glob("*.deb"))):
+            require(not path.name.startswith("google-chrome-"), "Unexpected external Chrome source")
             path.rename(dest / f"{i:04d}.deb")
         print("PR_GNOME_MEDIA=" + inventory(dest), flush=True)
 

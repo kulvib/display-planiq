@@ -14,6 +14,9 @@ name: ClientFlow disposable archive reboot
       - 'scripts/tests/test_clientflow_lab_*.py'
       - 'scripts/prepare_clientflow_distribution_lab.py'
       - 'scripts/clientflow_legacy_preparation.py'
+      - 'scripts/review_clientflow_lab.py'
+      - 'scripts/clientflow_isolated_authority.py'
+      - 'scripts/clientflow_isolated_client.py'
   workflow_dispatch:
 
 permissions:
@@ -74,6 +77,9 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           set -euo pipefail
+          python -m venv "$RUNNER_TEMP/cf-delivery"
+          "$RUNNER_TEMP/cf-delivery/bin/python" -m pip install --disable-pip-version-check --require-hashes -r backend/requirements.lock.txt
+          "$RUNNER_TEMP/cf-delivery/bin/python" -IB scripts/clientflow_lab_delivery.py "$RUNNER_TEMP/cf-lab" "$LANE"
           python -m pip install --disable-pip-version-check --no-deps --require-hashes --only-binary=:all: -r client/release/release-build-requirements.lock.txt
           if [ "$LANE" = 2 ]; then
             sg kvm -c 'export LD_LIBRARY_PATH="$pythonLocation/lib"; python -IB scripts/clientflow_lab_candidate.py "$RUNNER_TEMP/cf-lab" "$LANE"'

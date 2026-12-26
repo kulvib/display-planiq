@@ -27,6 +27,7 @@ FILES = {
     "scripts/clientflow_lab_domains.py",
     "scripts/clientflow_lab_desktop.py",
     "scripts/clientflow_lab_graphics.py",
+    "scripts/clientflow_lab_seat.py",
     "client/runtime/clientflow_runtime/display_resolution.py",
     "scripts/clientflow_lab_install.py",
     "scripts/clientflow_lab_transaction.py",

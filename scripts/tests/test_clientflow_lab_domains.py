@@ -45,6 +45,7 @@ def test_separate_proof():
         request_sha256=lab.fingerprint(req),
         boot=str(uuid.uuid4()),
         reboot=str(uuid.uuid4()),
+        recovery_boot=str(uuid.uuid4()),
         **{key: "f" * 64 for key in domains.FIELDS},
     )
     with pytest.raises(ValueError):
@@ -52,15 +53,16 @@ def test_separate_proof():
     proof["gui_sha256"] = domains.gui_binding(req)
     seen = set()
     case = lab.validate(proof, req, seen)
-    assert case["registered_gui_sequences"] == [1273, 1274, 1273, 1274, 1274]
+    assert case["registered_gui_sequences"] == [1273, 1274, 1274, 1273, 1274, 1274]
     assert case["domain_agents"] == 6 and case["required_sockets"] == 13
+    assert case["approval_token_grants"] == 1
     assert not any(
         case[k]
         for k in (
             *lab.DENIALS,
             "desktop_verified",
             "activation_verified",
-            "token_grants",
+            "runtime_token_grants",
             "canonical_build",
         )
     )
@@ -90,7 +92,7 @@ def test_units(tmp_path):
     source = Path(__file__).resolve().parents[2] / "client/systemd"
     units = tmp_path / "client-runtime/systemd"
     shutil.copytree(source, units)
-    assert len(domains.unit_scope(tx, tmp_path)) == 19
+    assert len(domains.unit_scope(tx, tmp_path)) == 27
     next(units.glob("*.socket")).unlink()
     with pytest.raises(ValueError):
         domains.unit_scope(tx, tmp_path)
@@ -224,3 +226,72 @@ def test_desktop_media_includes_full_platform_dependencies():
     packages = platform_packages(b"Package: systemd-timesyncd\n")
     assert set(packages) >= {"gnome-shell", "gstreamer1.0-pipewire", "rfkill", "gir1.2-gtk-4.0"}
     assert "chrony" not in packages and "chrony" in platform_packages(b"")
+
+
+def test_real_seat_and_three_distinct_boot_receipts(tmp_path):
+    from scripts.clientflow_lab_seat import check_session, session_unit
+
+    session = dict(
+        Name="clientflow-kiosk",
+        Seat="seat0",
+        Class="user",
+        State="active",
+        Type="wayland",
+        Remote="no",
+        Active="yes",
+        LockedHint="no",
+    )
+    check_session(session)
+    for k in session:
+        with pytest.raises(ValueError):
+            check_session(dict(session, **{k: "wrong"}))
+    assert "PAMName=cf-lab-wayland" in session_unit(1001, "--no-x11")
+    with pytest.raises(ValueError):
+        session_unit(0, "")
+    req = service_request()
+    proof = dict.fromkeys(domains.FIELDS, "a" * 64)
+    proof["gui_sha256"] = domains.gui_binding(req)
+    initial = dict(proof, state_sha256="b" * 64)
+    boots = [dict(boot=str(uuid.uuid4())) for _ in range(3)]
+    frames = [boots[0], {}, initial, boots[1], proof, boots[2], proof]
+
+    def read(items):
+        path = tmp_path / "report"
+        path.write_text(
+            "".join(
+                json.dumps(dict(stage=name, request_sha256=lab.fingerprint(req), **data)) + "\n"
+                for name, data in zip(lab.stages(req), items)
+            )
+        )
+        result = lab.read_progress(path, req, complete=True)
+        return lab.validate(result, req, set())
+
+    assert read(frames)["required_services"] == 14
+    for i, bad in [(2, proof), (2, dict(initial, seal="c" * 64)), (3, boots[2]), (5, boots[0])]:
+        with pytest.raises(ValueError):
+            read([*frames[:i], bad, *frames[i + 1 :]])
+
+
+def test_archive_delivery_cannot_change_client_or_replay():
+    from scripts.tests.test_clientflow_lab_reboot import request
+
+    plan = lab.matrix()
+    req = request(plan, lab.sources(plan, 0)[0])
+    row = dict(
+        commit="f" * 40,
+        operation=req["uuid"],
+        edge_sha256=lab.fingerprint(req["edge"]),
+        credential_sha256="e" * 64,
+        successful_downloads=1,
+        replay_status=403,
+    )
+    lab.check_request(dict(req, delivery=row))
+    for patch in (
+        dict(operation=str(uuid.uuid4())),
+        dict(successful_downloads=True),
+        dict(edge_sha256="d" * 64),
+        dict(replay_status=200),
+        dict(commit="bad"),
+    ):
+        with pytest.raises(ValueError):
+            lab.check_request(dict(req, delivery=dict(row, **patch)))

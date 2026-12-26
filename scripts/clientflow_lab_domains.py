@@ -1,8 +1,8 @@
-"""NIC-less Ubuntu guest exercise of real systemd domain services, without desktop authority.
+"""NIC-less Ubuntu guest exercise of the registered desktop and activation transaction.
 
-The PR host validates only the request and a two-boot receipt. All enrollment,
+The PR host validates only the request and a three-boot receipt. All enrollment,
 unit setup and process checks run inside the disposable guest. No real API
-tokens are issued. The fixture only observes correctly bound token requests.
+tokens are issued. A disposable approval proof is separate from ongoing domain requests.
 """
 
 from contextlib import contextmanager
@@ -24,10 +24,10 @@ from service1.clientflow_distribution import DIGEST
 from service1.clientflow_managed_release_registry import require
 from service1.clientflow_rotation_planning import fingerprint
 
-PROTOCOL = "clientflow-pr-domain-services-v3"
+PROTOCOL = "clientflow-pr-domain-services-v4"
 ROOT = Path("/opt/cf-lab")
 ETC = Path("/etc/clientflow")
-CAPTURE = "clientflow-remote-desktop-capture.service"
+SEQUENCES = [1273, 1274, 1274, 1273, 1274, 1274]
 AGENTS = {
     name: "clientflow-" + name.replace("_", "-") + "-agent.service"
     for name in ("status", "display", "livestream", "remote_desktop", "terminal", "system")
@@ -179,7 +179,7 @@ def matches(path, body, expected):
 
 
 @contextmanager
-def listener(work, url, expected):
+def listener(work, url, expected, *, approval=None):
     events = {k: threading.Event() for k in AGENTS}
     rejected = threading.Event()
 
@@ -192,7 +192,34 @@ def listener(work, url, expected):
                 n = int(self.headers["Content-Length"])
                 require(0 < n <= 8192, "Unexpected request length")
                 body = json.loads(self.rfile.read(n))
+                # The stable updater is never given a deployment or token.
+                if self.path.startswith("/api/clientflow-update/"):
+                    self.send_error(503)
+                    return
                 require(matches(self.path, body, expected), "Wrong domain credential")
+                if approval is not None and approval and body["domain"] == "status":
+                    from scripts.clientflow_lab_install import ISSUER
+
+                    code = approval.pop(0)
+                    raw = json.dumps(
+                        dict(
+                            client_id=424242,
+                            credential_id=body["credential_id"],
+                            domain="status",
+                            token_type="bearer",
+                            access_token=secrets.token_urlsafe(),
+                            audience="clientflow-domain:status",
+                            issuer=ISSUER,
+                        )
+                        if code == 200
+                        else {}
+                    ).encode()
+                    self.send_response(code)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
                 events[body["domain"]].set()
             except Exception:
                 rejected.set()
@@ -287,36 +314,13 @@ def observe(units, events, timeout=150):
 def unit_scope(tx, release):
     services, sockets = tx._expected_active_units(release)
     require(
-        set(AGENTS.values()) <= set(services)
+        len(set(services)) == len(services) == 14
+        and set(AGENTS.values()) <= set(services)
         and len(set(sockets)) == len(sockets) == 13
         and all(re.fullmatch(r"clientflow-[a-z0-9-]+\.socket", s) for s in sockets),
         "Incomplete domain service scope",
     )
-    return [*sockets, *AGENTS.values()]
-
-
-def kiosk_runtime(user, phase):
-    # The display agent queries the lockdown broker before requesting a token.
-    # Its release-owned namespace requires the kiosk user's /run/user/<uid>.
-    # Provide the real systemd runtime directory, without a graphical login.
-    uid = pwd.getpwnam(user).pw_uid
-    require(uid >= 1000, "Invalid kiosk UID")
-    unit = f"user-runtime-dir@{uid}.service"
-    if phase == "prepare":
-        drop = Path("/etc/systemd/system") / (unit + ".d")
-        drop.mkdir(mode=0o755)
-        (drop / "10-lab-order.conf").write_text("[Unit]\nBefore=clientflow-display-agent.service\n")
-        command("systemctl", "daemon-reload")
-        command("systemctl", "add-wants", "multi-user.target", unit)
-        command("systemctl", "start", unit)
-    runtime = Path("/run/user") / str(uid)
-    require(
-        runtime.is_dir()
-        and not runtime.is_symlink()
-        and runtime.stat().st_uid == uid
-        and runtime.stat().st_mode & 0o777 == 0o700,
-        "Missing kiosk runtime directory",
-    )
+    return [*sockets, *services]
 
 
 def gui_binding(req):
@@ -326,6 +330,8 @@ def gui_binding(req):
             media=req["graphics_sha256"],
             client_id=424242,
             size=[1920, 1080],
+            sequences=SEQUENCES,
+            required_services=14,
             protocol=PROTOCOL,
             request=fingerprint(req),
         )
@@ -366,7 +372,9 @@ def exercise(req, phase):
     from clientflow_release import transaction as tx, cli
 
     require(
-        req["protocol"] == PROTOCOL and phase in ("prepare", "rebooted") and guest.boundary() == req,
+        req["protocol"] == PROTOCOL
+        and phase in ("prepare", "recovery", "rebooted")
+        and guest.boundary() == req,
         "Wrong guest",
     )
     layout = tx.Layout()
@@ -382,40 +390,28 @@ def exercise(req, phase):
             layout=layout,
             install_mode="fresh_install" if role == "source" else "in_place_update",
         )
-        require(result["status"] == "staged", "Expected new staging")
+        require(
+            result["status"] == ("already_staged" if phase == "recovery" else "staged"),
+            "Unexpected staging",
+        )
         return layout.releases / rid
 
-    def start(release, units):
-        # Isolated service fixture, not an authorized activation transaction.
-        mark("definitions")
-        tx._switch_active(layout, release.name)
-        tx._apply_definitions(layout, release)
-        mark("users")
-        command("systemd-sysusers", str(layout.sysusers_file))
-        mark("tmpfiles")
-        command("systemd-tmpfiles", "--create", str(layout.tmpfiles_file))
-        command("systemctl", "daemon-reload")
-        # The approved predecessor requests capture cleanup even on
-        # pre-handshake transport errors. Bring up its real socket service
-        # and platform prerequisites before accepting any agent observations.
-        mark("platform_capture")
-        try:
-            command("systemctl", "start", "clientflow-remote-desktop-capture.socket", CAPTURE, timeout=180)
-            command("systemctl", "is-active", CAPTURE)
-        except subprocess.SubprocessError:
-            failure_details("clientflow-platform-prepare.service")
-            failure_details(CAPTURE)
-            raise
-        mark("start")
-        command("systemctl", "start", *units, timeout=240)
+    from scripts import clientflow_lab_seat as seat
+    from clientflow_release import accounts, enrollment
 
-    if phase == "prepare":
+    first = phase == "prepare"
+    sid = source["target_release_id"]
+    ownership = dict(owner="update_clientflow", operation_id=req["uuid"])
+    bound = dict(schema_version=1, **ownership)
+
+    if first:
         from scripts import clientflow_lab_graphics
 
         clientflow_lab_graphics.provision(req["graphics_sha256"], mark)
-        mark("enroll")
-        command("useradd", "--create-home", "--shell", "/usr/sbin/nologin", cli.KIOSK_USER)
-        kiosk_runtime(cli.KIOSK_USER, phase)
+        mark("accounts")
+        accounts.provision_human_accounts(
+            prompt_admin_password=False, admin_password=secrets.token_urlsafe(32)
+        )
         for directory in (layout.install_root, layout.state_root.parent):
             directory.mkdir()
             directory.chmod(0o755)
@@ -430,97 +426,154 @@ def exercise(req, phase):
             layout, client_id=424242, client_name="Disposable services", locality=None
         )
         cli._copy_install_configuration(layout, release.name, ca_file=None, kiosk_user=cli.KIOSK_USER)
+        cli._persist_updater_tls_ca(layout, str(ROOT / "ca.pem"))
+        mark("definitions")
+        tx.install_staged_definitions(sid, kiosk_user=cli.KIOSK_USER, client_id=424242)
+        tx.install_stable_updater_host(sid)
+        cli._validate_stable_updater_install(layout, sid)
+
+    accounts.validate_human_accounts()
     url, expected = credentials(ROOT, ETC)
     before_identity = graph.identity()
     launches = []
-    with listener(ROOT, url, expected) as events:
+    approval = [403, 200] if first else []
+    with listener(ROOT, url, expected, approval=approval) as events:
+        seat.setup(first)
+        used = set()
 
-        def graphical(release, units, timeout=150):
-            invocations = observe(units, events, timeout=timeout)
+        def graphical(rid, high):
+            mark("health_" + rid.split("-")[-1])
+            release = layout.releases / rid
+            units = unit_scope(tx, release)
+            tx._health_check(layout, rid, timeout=150)
+            invocations = observe(units, events, timeout=180)
+            require(not used.intersection(invocations.values()), "Reused service process")
+            used.update(invocations.values())
+            pid = seat.verify_gui(release)
             launches.append(registered_gui(cli.KIOSK_USER, release, units, events, invocations))
+            require(pid == seat.verify_gui(release), "Runtime GUI restarted")
+            state = tx.load_state(layout)
+            require(
+                tx._read_active_release_id(layout) == state["active_release_id"] == rid
+                and state["activation_intent"] is None
+                and state["highest_release_sequence"] == high
+                and state["staged_release_id"] is None
+                and credentials(ROOT, ETC) == (url, expected)
+                and graph.identity() == before_identity,
+                "Uncommitted activation or changed enrollment",
+            )
             return invocations
 
-        if phase == "prepare":
-            mark("source_services")
-            units = unit_scope(tx, release)
-            start(release, units)
-            prior = graphical(release, units)
-            previous = graph.enrolled_graph(tx, layout, release.name)
+        def update():
+            mark("stage_candidate")
+            stage("target", target)
+            require(tx.install_coordinator.snapshot() == bound, "Wrong update owner")
+            for event in events.values():
+                event.clear()
+            mark("activate_candidate")
+            result = tx.activate_release(
+                PR_ID,
+                expected_release_approval_reference=target["release_approval_reference"],
+                expected_update_deployment_id=req["uuid"],
+            )
+            require(
+                result["status"] == "active" and result["previous_release_id"] == sid,
+                "Update not committed",
+            )
+            return graphical(PR_ID, 1274)
 
-            def stop_units():
-                command(
-                    "systemctl",
-                    "stop",
-                    *reversed(units),
-                    CAPTURE,
-                    "clientflow-kiosk-lockdown-broker.service",
-                    timeout=150,
+        units = unit_scope(tx, layout.releases / sid)
+        if first:
+            mark("activation_denial")
+            prior = tx.load_state(layout)
+
+            def activate():
+                return tx.activate_release(
+                    sid,
+                    expected_release_approval_reference=source["release_approval_reference"],
+                    first_activation_authorizer=cli._prove_backend_client_approved,
                 )
-                for event in events.values():
-                    event.clear()
 
-            stop_units()
-            mark("candidate_services")
-            release = stage("target", target)
-            units = unit_scope(tx, release)
-            start(release, units)
-            current = graphical(release, units)
-            require(not set(prior.values()).intersection(current.values()), "Predecessor still running")
-            require(
-                previous["enrollment_sha256"]
-                == graph.enrolled_graph(tx, layout, PR_ID)["enrollment_sha256"],
-                "Changed enrollment",
-            )
+            try:
+                activate()
+            except tx.TransactionError as error:
+                require(
+                    isinstance(error.__cause__, enrollment.EnrollmentHTTPError)
+                    and error.__cause__.status_code == 403
+                    and approval == [200]
+                    and tx.load_state(layout) == prior
+                    and not layout.active.is_symlink(),
+                    "Wrong approval rejection",
+                )
+            else:
+                raise RuntimeError("Activated while pending")
+            mark("activate_source")
+            require(activate()["status"] == "active" and not approval, "Missing first approval")
+            graphical(sid, 1273)
+            tx.install_coordinator.claim(**ownership)
+            current = update()
             mark("restart_status")
-            command("systemctl", "stop", AGENTS["status"])
-            require(
-                command("systemctl", "show", AGENTS["status"], "--property=ActiveState", "--value").strip()
-                == "inactive",
-                "Status stop not observed",
-            )
-            events["status"].clear()
-            command("systemctl", "start", AGENTS["status"])
-            restored = observe(units, events)
-            require([k for k in AGENTS if current[k] != restored[k]] == ["status"], "Wrong restart scope")
-            # Exercise loss of a required agent and a full service-set restore.
-            # Only the disposable service fixture owns these swaps.
-            baseline = tx.load_state(layout)
             command("systemctl", "stop", AGENTS["status"])
             require(
                 command("systemctl", "show", AGENTS["status"], "-p", "ActiveState", "--value").strip()
                 == "inactive",
                 "Fault not observed",
             )
-            used = set(prior.values()) | set(current.values()) | set(restored.values())
-            for snap in (source, target):
-                mark("recover_source" if snap == source else "retry_target")
-                stop_units()
-                rid = snap["target_release_id"]
-                release = layout.releases / rid
-                manifest = tx.load_secure_json(release / "release-manifest.json", forbidden_mode_bits=0o022)
-                tx._verify_live_runtime_seal(layout, rid, manifest)
-                units = unit_scope(tx, release)
-                start(release, units)
-                active = graphical(release, units)
-                require(
-                    not used.intersection(active.values())
-                    and tx._read_active_release_id(layout) == rid
-                    and tx.load_state(layout) == baseline
-                    and credentials(ROOT, ETC) == (url, expected)
-                    and graph.identity() == before_identity,
-                    "Recovery did not preserve enrollment and staging",
-                )
-                used.update(active.values())
-            command("systemctl", "add-wants", "multi-user.target", *units)
+            events["status"].clear()
+            command("systemctl", "start", AGENTS["status"])
+            restored = observe(unit_scope(tx, layout.releases / PR_ID), events)
+            require([k for k in AGENTS if current[k] != restored[k]] == ["status"], "Wrong restart scope")
+        elif phase == "recovery":
+            mark("verify_first_boot")
+            require(tx.install_coordinator.snapshot() == bound, "Lost deployment")
+            graphical(PR_ID, 1274)
+            before = json.loads(guest.INITIAL.read_bytes())
+            require(
+                before["state_sha256"] == fingerprint(tx.load_state(layout))
+                and before["identity_sha256"] == before_identity,
+                "First restart changed release",
+            )
+            mark("post_boot_fault")
+            command("systemctl", "stop", AGENTS["status"])
+            try:
+                tx._health_check(layout, PR_ID, timeout=8)
+            except tx.HealthCheckError as error:
+                require(list(error.failed_units) == [AGENTS["status"]], "Unrelated health failure")
+            else:
+                raise RuntimeError("Missing post-boot health failure")
+            args = dict(
+                expected_failed_release_id=PR_ID,
+                expected_previous_release_id=sid,
+                expected_release_approval_reference=target["release_approval_reference"],
+            )
+            tx.prepare_post_boot_recovery(
+                **args,
+                expected_bundle_sha256=target["bundle_sha256"],
+                deployment_id=req["uuid"],
+                requested_boot_id=before["boot"],
+                failed_boot_id=graph.boot(),
+            )
+            mark("recover_source")
+            for event in events.values():
+                event.clear()
+            tx.recover_failed_update(**args)
+            history = tx.load_state(layout)["history"][-1]
+            require(
+                history["event"] == "automatic_rollback_completed"
+                and history["restored_release_id"] == sid
+                and history["failed_release_id"] == PR_ID,
+                "Unverified recovery",
+            )
+            graphical(sid, 1274)
+            update()
+            tx.install_coordinator.release(**ownership)
         else:
-            mark("reboot_services")
-            units = unit_scope(tx, layout.releases / PR_ID)
-            kiosk_runtime(cli.KIOSK_USER, phase)
-            graphical(layout.releases / PR_ID, units, timeout=310)
-        require(
-            launches == ([source["target_release_id"], PR_ID] * 2 if phase == "prepare" else [PR_ID]),
-            "Missing registered desktop transition",
-        )
+            mark("verify_final_boot")
+            require(tx.install_coordinator.snapshot() is None, "Leaked update claim")
+            graphical(PR_ID, 1274)
+        units = unit_scope(tx, layout.releases / PR_ID)
+        wanted = {"prepare": [sid, PR_ID], "recovery": [PR_ID, sid, PR_ID], "rebooted": [PR_ID]}
+        require(launches == wanted[phase], "Missing registered desktop transition")
         require(tx._read_active_release_id(layout) == PR_ID, "Unexpected runtime link")
         state = tx.load_state(layout)
         require(

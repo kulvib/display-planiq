@@ -1,4 +1,4 @@
-"""Two-boot Ubuntu lab. Only the root supervisor handles the fixed virtual media.
+"""Multi-boot Ubuntu lab. Only the root supervisor handles the fixed virtual media.
 
 Archive replay runs as nobody. A separate service test starts the actual system units.
 Only the root-owned guest service can reboot this disposable, NIC-less machine.
@@ -28,6 +28,7 @@ from scripts.clientflow_distribution_vm import PORT, unique_pairs
 WORK = Path("/cf")
 CHANNEL = Path("/dev/virtio-ports") / PORT
 BEFORE = ROOT / "before.json"
+INITIAL = ROOT / "initial.json"
 FW = Path("/sys/firmware/qemu_fw_cfg/by_name/opt/planiq/distribution/raw")
 ENV = dict(
     PATH="/usr/sbin:/usr/bin:/sbin:/bin", LANG="C.UTF-8", PIP_CONFIG_FILE="/dev/null", PIP_NO_INDEX="1"
@@ -40,6 +41,31 @@ def check_request(req):
     plan = matrix()
     sid = req["edge"]["source"]["target_release_id"]
     fields = {"edge", "preparation", "uuid", "nonce", "protocol", "image_sha256", "kit_sha256"}
+    if "delivery" in req:
+        fields.add("delivery")
+        receipt = req["delivery"]
+        require(
+            req["protocol"] == PROTOCOL
+            and req["preparation"] == bridge.ASSISTED
+            and set(receipt)
+            == {
+                "operation",
+                "edge_sha256",
+                "commit",
+                "credential_sha256",
+                "successful_downloads",
+                "replay_status",
+            }
+            and receipt["operation"] == req["uuid"]
+            and receipt["edge_sha256"] == fingerprint(req["edge"])
+            and re.fullmatch("[a-f0-9]{40}", receipt["commit"])
+            and DIGEST.fullmatch(receipt["credential_sha256"])
+            and type(receipt["successful_downloads"]) is int
+            and receipt["successful_downloads"] == 1
+            and type(receipt["replay_status"]) is int
+            and receipt["replay_status"] == 403,
+            "Invalid assisted transfer",
+        )
     if req["protocol"] == domains.PROTOCOL:
         fields.add("graphics_sha256")
         require(DIGEST.fullmatch(req.get("graphics_sha256", "")), "Missing graphics media")
@@ -239,7 +265,7 @@ def boundary():
     require(0 < len(raw) <= 16384, "Unexpected request size")
     req = json.loads(raw, object_pairs_hook=unique_pairs)
     check_request(req)
-    installed = req["protocol"] == domains.PROTOCOL and BEFORE.is_file()
+    installed = req["protocol"] == domains.PROTOCOL and INITIAL.is_file()
     for path in (Path("/etc/clientflow"), Path("/opt/clientflow")):
         require(
             (path.is_dir() and not path.is_symlink() and path.stat().st_uid == 0)
@@ -282,7 +308,7 @@ def supervise():
     print("CF_SUPERVISOR", flush=True)
     req = boundary()
     current = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-    phase = "rebooted" if BEFORE.exists() else "prepare"
+    phase = "rebooted" if BEFORE.exists() else ("recovery" if INITIAL.exists() else "prepare")
     emit(req, phase, boot=current)
     try:
         if phase == "prepare":
@@ -315,12 +341,13 @@ def supervise():
             "Malformed observation",
         )
         evidence = dict(request_sha256=fingerprint(req), **proof)
-        if phase == "prepare":
-            with BEFORE.open("x") as f:
+        if phase != "rebooted":
+            initial = phase == "prepare" and req["protocol"] == domains.PROTOCOL
+            with (INITIAL if initial else BEFORE).open("x") as f:
                 json.dump(dict(evidence, boot=current), f)
                 f.flush()
                 os.fsync(f.fileno())
-            emit(req, "committed", **proof)
+            emit(req, "initial" if initial else "committed", **proof)
             subprocess.run(["systemctl", "reboot", "--no-block"], check=True, timeout=20)
             return
         before = json.loads(BEFORE.read_bytes())
@@ -337,8 +364,21 @@ def supervise():
         classes = re.findall(r"\b([A-Za-z]+Error|RegistryDenied):", stderr)
         phases = re.findall(r"CF_PHASE_(source|stage|recover|rebooted|fresh)", stderr)
         if req["protocol"] == domains.PROTOCOL:
-            phases = domains.STEPS
-            frames = [(Path(f.filename).name, f.lineno) for f in traceback.extract_tb(error.__traceback__)]
+            from scripts import clientflow_lab_seat
+
+            cause = error
+            for _ in range(5):
+                classes.append(type(cause).__name__)
+                for stage in getattr(cause, "failed_units", []):
+                    domains.mark("failed_" + stage.replace("-", "_").replace(".", "_"))
+                frames.extend(
+                    (Path(f.filename).name, f.lineno) for f in traceback.extract_tb(cause.__traceback__)
+                )
+                cause = cause.__cause__
+                if cause is None:
+                    break
+            phases = domains.STEPS[-10:]
+            clientflow_lab_seat.diagnostics()
         else:
             traceback.print_exc()
         print("CF_PROOF_ERROR_" + type(error).__name__, flush=True)

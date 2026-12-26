@@ -212,6 +212,8 @@ def make_seed(work, req, kit, media, *, pr_bundle=None):
                 + str(
                     pr_bundle
                     if name == "target" and pr_bundle is not None
+                    else kit.parent / "assisted.tar"
+                    if name == "target" and "delivery" in req
                     else media / (req["edge"][name]["target_release_id"] + ".tar")
                 )
                 for name in ("source", "target")
@@ -274,13 +276,17 @@ def probe_devices(directory):
 
 def validate(proof, req, seen):
     sid = check_request(req)
+    boots = ["boot", "reboot"]
+    if req["protocol"] == domains.PROTOCOL:
+        boots.append("recovery_boot")
+    ids = {proof.get(k) for k in boots}
     require(
-        set(proof) == {"request_sha256", "boot", "reboot"} | proof_fields(req)
+        set(proof) == {"request_sha256", *boots} | proof_fields(req)
         and all(isinstance(proof[k], str) and DIGEST.fullmatch(proof[k]) for k in proof_fields(req))
         and proof["request_sha256"] == fingerprint(req)
-        and all(str(uuid.UUID(proof[k])) == proof[k] for k in ("boot", "reboot"))
-        and proof["boot"] != proof["reboot"]
-        and not seen.intersection({proof["boot"], proof["reboot"], req["uuid"], req["nonce"], sid}),
+        and all(str(uuid.UUID(proof[k])) == proof[k] for k in boots)
+        and len(ids) == len(boots)
+        and not seen.intersection({*ids, req["uuid"], req["nonce"], sid}),
         "Replayed, missing or unbound guest proof",
     )
     if req["preparation"] == vm.ASSISTED:
@@ -291,20 +297,27 @@ def validate(proof, req, seen):
             == checked_record(req["edge"]["target"])["transaction_sha256"],
             "Wrong archived preparer",
         )
-    seen.update([proof["boot"], proof["reboot"], req["uuid"], req["nonce"], sid])
+
     case = dict(source=sid, preparation=req["preparation"], request=req, proof=proof, **DENIALS)
     if req["protocol"] == domains.PROTOCOL:
         require(proof["gui_sha256"] == domains.gui_binding(req), "Wrong registered desktop proof")
         case.update(
-            registered_gui_sequences=[1273, 1274, 1273, 1274, 1274],
+            registered_gui_sequences=list(domains.SEQUENCES),
+            required_services=14,
+            logind_wayland=True,
+            systemd_transaction=True,
+            post_boot_recovery=True,
+            synthetic_approval=True,
             domain_agents=6,
             service_recovery_verified=True,
             required_sockets=13,
             desktop_verified=False,
             activation_verified=False,
-            token_grants=0,
+            runtime_token_grants=0,
+            approval_token_grants=1,
             canonical_build=False,
         )
+    seen.update([*ids, req["uuid"], req["nonce"], sid])
     return case
 
 
@@ -336,7 +349,7 @@ def diagnostics(path):
         json.dumps(
             dict(
                 markers=[m for m in markers if m in data],
-                stages=stages[-15:],
+                stages=stages[-35:],
                 frames=lines[-15:],
                 errors=errors[-8:],
             )
@@ -346,6 +359,14 @@ def diagnostics(path):
 
 
 PROGRESS = ["prepare", "verified_media", "committed", "rebooted", "verified_reboot"]
+
+
+def stages(req):
+    return (
+        PROGRESS[:2] + ["initial", "recovery"] + PROGRESS[2:]
+        if req["protocol"] == domains.PROTOCOL
+        else PROGRESS
+    )
 
 
 def read_progress(path, req, *, complete=False):
@@ -366,7 +387,7 @@ def read_progress(path, req, *, complete=False):
         stage = data.pop("stage")
         if stage == "failed":
             require(
-                data["phase"] in ("prepare", "rebooted")
+                data["phase"] in ("prepare", "recovery", "rebooted")
                 and data["code"].isalpha()
                 and len(data["code"]) < 64
                 and type(data["line"]) is int,
@@ -380,11 +401,25 @@ def read_progress(path, req, *, complete=False):
                 flush=True,
             )
             raise RuntimeError(f"Guest {data['phase']} failed: {data['code']} line {data['line']}")
-        require(i < len(PROGRESS) and stage == PROGRESS[i], "Unexpected guest progress")
+        require(i < len(stages(req)) and stage == stages(req)[i], "Unexpected guest progress")
         frames.append(data)
     if not complete:
         return frames
-    require(len(frames) == len(PROGRESS), "Missing guest progress")
+    require(len(frames) == len(stages(req)), "Missing guest progress")
+    extra = {}
+    if req["protocol"] == domains.PROTOCOL:
+        initial, restart = frames[2:4]
+        final = frames[4]
+        require(
+            set(restart) == {"boot"}
+            and set(initial) == proof_fields(req)
+            and DIGEST.fullmatch(initial["state_sha256"])
+            and initial["state_sha256"] != final["state_sha256"]
+            and all(initial[k] == final[k] for k in initial if k != "state_sha256"),
+            "Recovery changed the sealed installation or missed the transaction",
+        )
+        extra = dict(recovery_boot=restart["boot"])
+        del frames[2:4]
     start, media, before, end, after = frames
     require(
         set(start) == set(end) == {"boot"}
@@ -393,7 +428,7 @@ def read_progress(path, req, *, complete=False):
         and set(before) == proof_fields(req),
         "State changed across boots",
     )
-    return dict(request_sha256=fingerprint(req), boot=start["boot"], reboot=end["boot"], **before)
+    return dict(request_sha256=fingerprint(req), boot=start["boot"], reboot=end["boot"], **extra, **before)
 
 
 def execute(directory, plan, sid, kit_sha, seen):
@@ -407,6 +442,13 @@ def execute(directory, plan, sid, kit_sha, seen):
         image_sha256=SHA,
         kit_sha256=kit_sha,
     )
+    if req["preparation"] == vm.ASSISTED and os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+        row = json.loads((directory / "delivery.json").read_bytes(), object_pairs_hook=vm.unique_pairs)
+        require(row["commit"] == os.environ["GITHUB_SHA"], "Mixed delivery commits")
+        req.update(uuid=row["operation"], delivery=row)
+        vm.verified_file(
+            directory / "assisted.tar", plan.target["bundle_sha256"], size=plan.target["bundle_size"]
+        )
     check_request(req)
     return run_guest(directory, req, sid, seen)
 
@@ -416,6 +458,8 @@ def service_guest(directory, snapshot, bundle, reference):
     plan = matrix()
     vm.verified_file(directory / IMAGE, SHA)
     vm.verified_file(bundle, snapshot["bundle_sha256"], size=snapshot["bundle_size"])
+    (chrome,) = (bundle.parent / "inputs").rglob("google-chrome-stable_*.deb")
+    graphics.prepare(directory, directory / IMAGE, chrome)
     req = dict(
         protocol=domains.PROTOCOL,
         uuid=str(uuid.uuid4()),
@@ -481,10 +525,10 @@ def run_guest(directory, req, sid, seen, *, pr_bundle=None):
                         )
                         frames = read_progress(work / "proof", req)
                         while reported < len(frames):
-                            print("LAB_PROGRESS", sid, PROGRESS[reported], round(elapsed), flush=True)
+                            print("LAB_PROGRESS", sid, stages(req)[reported], round(elapsed), flush=True)
                             reported += 1
                         require(elapsed < 360 or frames, "No boot receipt before guest deadline")
-                        require(elapsed < 1320, "Guest deadline")
+                        require(elapsed < (1800 if pr_bundle else 1320), "Guest deadline")
                         time.sleep(2)
                     require(proc.returncode == 0, "Guest process failed")
                 finally:
@@ -573,7 +617,5 @@ if __name__ == "__main__":
         )
         if args.phase == "prepare":
             print(json.dumps(prepare(args.directory)))
-            if args.lane == 2 and os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
-                graphics.prepare(args.directory, args.directory / IMAGE)
         else:
             replay(args.directory, args.lane)

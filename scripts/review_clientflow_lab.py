@@ -1,4 +1,4 @@
-"""Revalidate bounded I679 records from one successful PR run. No deployment authority."""
+"""Revalidate bounded I680 records from one successful PR run. No deployment authority."""
 
 import argparse
 from collections import Counter
@@ -191,8 +191,15 @@ def review(records, commit):
             "Unverified guest case",
         )
     require(
-        len(seen) == 115 and sum(a["preparation"] == lab.vm.ASSISTED for a in archives) == 4,
+        len(seen) == 116 and sum(a["preparation"] == lab.vm.ASSISTED for a in archives) == 4,
         "Incomplete multi-boot receipts",
+    )
+    transfers = [a["request"].get("delivery") for a in archives if a["preparation"] == lab.vm.ASSISTED]
+    require(
+        len(transfers) == 4
+        and all(t and t["commit"] == commit for t in transfers)
+        and len({t["credential_sha256"] for t in transfers}) == 4,
+        "Missing or mixed assisted transfers",
     )
     (rollback,) = records["PR_ROLLBACK_PREPARATION"]
     ref = refs[SERVER]
@@ -241,8 +248,12 @@ def review(records, commit):
         candidate_sha256=target["candidate_sha256"],
         pairs=len(pairs),
         reboots=Counter(a["preparation"] for a in archives),
-        distinct_boot_ids=46,
+        distinct_boot_ids=47,
+        authenticated_assisted_deliveries=len(transfers),
         agents=domain["domain_agents"],
+        required_services=domain["required_services"],
+        post_boot_recovery=domain["post_boot_recovery"],
+        logind_wayland=domain["logind_wayland"],
         sockets=domain["required_sockets"],
         signed_test_cycles=2,
         preactivation_launches=desktop["launches"],
