@@ -10,6 +10,7 @@ import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import secrets
@@ -223,11 +224,16 @@ def observe(units, events, timeout=150):
                     mark(domain + "_exit_" + status[:3])
             raise RuntimeError("Missing authenticated request")
     mark("unit_health")
-    require(
-        command("systemctl", "is-active", *units).splitlines() == ["active"] * len(units), "Inactive unit"
-    )
     paths = set()
     for unit in units:
+        # Keep each state attached to its own unit even on systemd releases
+        # that return aggregate success for a mixed list.
+        state = command("systemctl", "show", unit, "--property=ActiveState", "--value").strip()
+        if state != "active":
+            mark("inactive_" + unit.replace("-", "_").replace(".", "_"))
+            if state in {"activating", "deactivating", "failed", "inactive", "reloading"}:
+                mark(state)
+            raise ValueError("Inactive unit")
         if unit.endswith(".socket"):
             definition = (Path("/etc/systemd/system") / unit).read_text()
             (path,) = re.findall(r"^ListenStream=(/run/clientflow/[a-z0-9-]+[.]sock)$", definition, re.M)
@@ -274,6 +280,30 @@ def unit_scope(tx, release):
     return [*sockets, *AGENTS.values()]
 
 
+def kiosk_runtime(user, phase):
+    # The display agent queries the lockdown broker before requesting a token.
+    # Its release-owned namespace requires the kiosk user's /run/user/<uid>.
+    # Provide the real systemd runtime directory, without a graphical login.
+    uid = pwd.getpwnam(user).pw_uid
+    require(uid >= 1000, "Invalid kiosk UID")
+    unit = f"user-runtime-dir@{uid}.service"
+    if phase == "prepare":
+        drop = Path("/etc/systemd/system") / (unit + ".d")
+        drop.mkdir(mode=0o755)
+        (drop / "10-lab-order.conf").write_text("[Unit]\nBefore=clientflow-display-agent.service\n")
+        command("systemctl", "daemon-reload")
+        command("systemctl", "add-wants", "multi-user.target", unit)
+        command("systemctl", "start", unit)
+    runtime = Path("/run/user") / str(uid)
+    require(
+        runtime.is_dir()
+        and not runtime.is_symlink()
+        and runtime.stat().st_uid == uid
+        and runtime.stat().st_mode & 0o777 == 0o700,
+        "Missing kiosk runtime directory",
+    )
+
+
 def exercise(req, phase):
     from scripts import clientflow_lab_guest as guest
     from scripts import clientflow_distribution_guest as graph
@@ -316,6 +346,7 @@ def exercise(req, phase):
     if phase == "prepare":
         mark("enroll")
         command("useradd", "--create-home", "--shell", "/usr/sbin/nologin", cli.KIOSK_USER)
+        kiosk_runtime(cli.KIOSK_USER, phase)
         for directory in (layout.install_root, layout.state_root.parent):
             directory.mkdir()
             directory.chmod(0o755)
@@ -336,7 +367,13 @@ def exercise(req, phase):
             start(release, units)
             prior = observe(units, events)
             previous = graph.enrolled_graph(tx, layout, release.name)
-            command("systemctl", "stop", *reversed(units), timeout=150)
+            command(
+                "systemctl",
+                "stop",
+                *reversed(units),
+                "clientflow-kiosk-lockdown-broker.service",
+                timeout=150,
+            )
             for event in events.values():
                 event.clear()
             mark("candidate_services")
@@ -350,6 +387,7 @@ def exercise(req, phase):
                 == graph.enrolled_graph(tx, layout, PR_ID)["enrollment_sha256"],
                 "Changed enrollment",
             )
+            mark("restart_status")
             command("systemctl", "stop", AGENTS["status"])
             require(
                 command("systemctl", "show", AGENTS["status"], "--property=ActiveState", "--value").strip()
@@ -365,6 +403,7 @@ def exercise(req, phase):
             mark("reboot_services")
             units = unit_scope(tx, layout.releases / PR_ID)
             observe(units, events, timeout=310)
+            kiosk_runtime(cli.KIOSK_USER, phase)
         require(tx._read_active_release_id(layout) == PR_ID, "Unexpected runtime link")
         state = tx.load_state(layout)
         require(

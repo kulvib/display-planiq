@@ -130,6 +130,8 @@ def test_server_preparation_rejects_mixed_inputs_before_reading_media(tmp_path):
 
 
 def test_partial_unit_success_is_insufficient(monkeypatch):
-    monkeypatch.setattr(domains, "command", lambda *args: "active\ninactive\n")
+    states = iter(["active\n", "inactive\n"])
+    monkeypatch.setattr(domains, "command", lambda *args: next(states))
     with pytest.raises(ValueError, match="Inactive unit"):
-        domains.observe(["a.socket", "b.socket"], {})
+        domains.observe(["a.service", "b.service"], {})
+    assert "inactive_b_service" in domains.STEPS
