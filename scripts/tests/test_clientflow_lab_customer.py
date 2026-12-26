@@ -236,3 +236,28 @@ def test_snapshot_install_is_exact_and_unambiguous():
         b"1 downgraded, 0 to remove\nInst linux-image [old] (new)\n", tags.append
     )
     assert tags == ["plan_downgraded_1", "plan_to_remove_0", "Inst_linux_image"]
+
+
+def test_private_guest_apt_configuration_drops_runner_variants(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    from scripts.clientflow_lab_graphics import baseline_index
+
+    if not shutil.which("apt-config"):
+        pytest.skip("APT unavailable")
+    runner = tmp_path / "host.conf"
+    runner.write_text('APT::Architecture-Variants "amd64v3";\n')
+    env = dict(os.environ, APT_CONFIG=str(runner))
+    flags = baseline_index(tmp_path)
+    output = subprocess.check_output(["apt-config", *flags, "dump"], env=env, text=True)
+    assert 'APT::Architecture "amd64";' in output
+    assert not any(
+        "amd64v3" in row
+        for row in output.splitlines()
+        if row.startswith("APT::Architecture")
+    )
+    assert f'Dir::State::lists "{tmp_path}/lists";' in output
+    assert 'Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";' in output
+    assert 'APT::Update::Error-Mode "any";' in output
+    assert "AllowInsecureRepositories" not in (tmp_path / "guest.conf").read_text()

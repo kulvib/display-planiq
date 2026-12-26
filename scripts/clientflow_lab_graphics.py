@@ -98,6 +98,28 @@ CUSTOMER = (
 )
 
 
+def baseline_index(work):
+    """Use Ubuntu's amd64 index for the amd64 guest, independent of host variants."""
+    lists = work / "lists"
+    (lists / "partial").mkdir(parents=True)
+    config = work / "guest.conf"
+    config.write_text(
+        "#clear APT::Architecture-Variants;\n"
+        "#clear APT::Architectures;\n"
+        'APT::Architecture "amd64";\n'
+        'APT::Architectures { "amd64"; };\n'
+        # An unprivileged private download must not run host cache refresh hooks.
+        "#clear APT::Update::Post-Invoke;\n"
+        "#clear APT::Update::Post-Invoke-Success;\n"
+        "#clear APT::Update::Pre-Invoke;\n"
+        'Acquire::Languages "none";\n'
+        'APT::Update::Error-Mode "any";\n'
+        'Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";\n'
+        'Dir::Etc::sourceparts "-";\n'
+    )
+    return ["-c", str(config), "-o", f"Dir::State::lists={lists}"]
+
+
 def prepare(directory, cloud, chrome, *, customer=False):
     lock = Path(__file__).resolve().parents[1] / "client/release/runtime-platform-inputs.lock.json"
     (package,) = [
@@ -151,21 +173,34 @@ def prepare(directory, cloud, chrome, *, customer=False):
         require(b"Package: cloud-init\n" in status.read_bytes(), "Missing cloud package state")
         cache.mkdir()
         (cache / "partial").mkdir()
+        apt = [
+            "/usr/bin/apt-get",
+            *(baseline_index(work) if customer else []),
+            "-o",
+            f"Dir::State::status={status}",
+            "-o",
+            f"Dir::Cache::archives={cache}",
+            "-o",
+            "Dir::Cache::pkgcache=",
+            "-o",
+            "Dir::Cache::srcpkgcache=",
+            "-o",
+            "Debug::NoLocking=true",
+            "-o",
+            "Acquire::Retries=2",
+        ]
+        env = dict(PATH="/usr/sbin:/usr/bin:/sbin:/bin", LANG="C.UTF-8")
+        if customer:
+            subprocess.run([*apt, "-q", "update"], check=True, timeout=180, env=env)
+            indexes = [p.name for p in (work / "lists").glob("*_binary-*_Packages*")]
+            require(
+                any("_binary-amd64_Packages" in p for p in indexes)
+                and not any("_binary-amd64v" in p for p in indexes),
+                "Missing amd64 baseline or inherited runner variants",
+            )
         subprocess.run(
             [
-                "/usr/bin/apt-get",
-                "-o",
-                f"Dir::State::status={status}",
-                "-o",
-                f"Dir::Cache::archives={cache}",
-                "-o",
-                "Dir::Cache::pkgcache=",
-                "-o",
-                "Dir::Cache::srcpkgcache=",
-                "-o",
-                "Debug::NoLocking=true",
-                "-o",
-                "Acquire::Retries=2",
+                *apt,
                 "--no-install-recommends",
                 "--no-remove",
                 "--download-only",
@@ -177,7 +212,7 @@ def prepare(directory, cloud, chrome, *, customer=False):
             ],
             check=True,
             timeout=900,
-            env=dict(PATH="/usr/sbin:/usr/bin:/sbin:/bin", LANG="C.UTF-8"),
+            env=env,
         )
         dest = directory / "graphics"
         dest.mkdir()
@@ -270,6 +305,7 @@ def provision(expected, mark, *, api=None):
             package_diagnostics(result.stdout + result.stderr, mark)
             if api:
                 from scripts.clientflow_lab_customer import terminal_diagnostics
+
                 terminal_diagnostics(result.stdout + result.stderr)
             for name in re.findall(
                 rb"(?:Setting up |Unpacking |E: Package )([a-z0-9-]+)", result.stdout + result.stderr
@@ -279,7 +315,8 @@ def provision(expected, mark, *, api=None):
         if api:
             rows = subprocess.check_output(
                 ["dpkg-query", "-W", "-f=${Package}=${Version} ${Status}\n", *sorted(versions)],
-                text=True, timeout=30,
+                text=True,
+                timeout=30,
             )
             require(
                 set(rows.splitlines()) == {item + " install ok installed" for item in requested},
