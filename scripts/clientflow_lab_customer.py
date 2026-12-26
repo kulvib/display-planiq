@@ -197,40 +197,27 @@ def certificates(private, ca):
     )
 
 
-def browser_ca(account, ca):
-    # Only the disposable kiosk account, before its first login. Chromium
-    # prefers an existing shared NSS database even with a versioned XDG root.
-    home = Path(account.pw_dir)
-    database = home / ".pki/nssdb"
-    require(
-        account.pw_uid != 0 and not os.path.lexists(database),
-        "Expected a new kiosk profile",
-    )
+def browser_ca(directory, ca):
+    # The display service runs with ProtectHome=read-only and uses a separate
+    # XDG directory for each Chrome version. Keep trust independent of both,
+    # constrained to the HTTPS host inside this NIC-less disposable machine.
+    import ssl
 
-    def run(*cmd):
-        return subprocess.check_output(
-            cmd,
-            timeout=20,
-            stderr=subprocess.PIPE,
-            user=account.pw_uid,
-            group=account.pw_gid,
-            extra_groups=(),
-            cwd=home,
-            umask=0o077,
-            env=dict(PATH="/usr/bin:/bin", HOME=str(home), LANG="C.UTF-8"),
-        )
-
-    run("/usr/bin/mkdir", "-p", str(database))
-
-    def nss(*args):
-        return run("/usr/bin/certutil", "-d", "sql:" + str(database), *args)
-
-    nss("-N", "--empty-password")
-    nss("-A", "-n", "Lab CA", "-t", "C,,", "-i", str(ca))
-    require(
-        nss("-L", "-n", "Lab CA", "-a").split() == ca.read_bytes().split(),
-        "Unexpected browser CA",
-    )
+    cert = base64.b64encode(ssl.PEM_cert_to_DER_cert(ca.read_text())).decode()
+    policy = {
+        "CACertificatesWithConstraints": [
+            {"certificate": cert, "constraints": {"permitted_dns_names": [HOST]}}
+        ]
+    }
+    previous = os.umask(0o022)
+    try:
+        directory.mkdir(mode=0o755, parents=True, exist_ok=True)
+        target = directory / "cf-disposable.json"
+        with target.open("x") as handle:
+            json.dump(policy, handle)
+        target.chmod(0o644)
+    finally:
+        os.umask(previous)
 
 
 def setup_api(req):
@@ -691,7 +678,7 @@ def enroll(req):
     common.install_persistent_bootstrap(ROOT / "client/bootstrap")
     mark("browser_ca")
     browser_ca(
-        pwd.getpwnam("clientflow-kiosk"),
+        Path("/etc/opt/chrome/policies/managed"),
         Path("/usr/local/share/ca-certificates/cf-lab.crt"),
     )
     mark("factory_login")
@@ -823,6 +810,9 @@ def run(req, phase, boot, emit):
         and initial["boot"] != boot,
         "Registration changed",
     )
+    # The in-memory bridge does not survive a reboot. Restore its isolated
+    # carrier only after the guest boundary has reverified loopback-only I/O.
+    network()
     mark("wait_api")
     wait_for(lambda: api("/health")["status"] == "ok", 180)
     if phase == "recovery":
@@ -849,7 +839,22 @@ def run(req, phase, boot, emit):
         raise TimeoutError("Activation did not reboot")
     previous = json.loads((ROOT / "before.json").read_bytes())["boot"]
     mark("final_acceptance")
-    wait_for(lambda: json.loads(HANDOFF.read_bytes())["status"] == "accepted", 270)
+    observed = set()
+
+    def accepted_on_boot():
+        runtime = Path("/var/lib/clientflow/display-runtime/runtime-status.json")
+        if runtime.is_file():
+            try:
+                status = json.loads(runtime.read_bytes())
+                for tag in browser_tags(status):
+                    if tag not in observed:
+                        mark("browser_" + tag)
+                        observed.add(tag)
+            except (OSError, ValueError):
+                pass
+        return json.loads(HANDOFF.read_bytes())["status"] == "accepted"
+
+    wait_for(accepted_on_boot, 270)
     accepted = json.loads(HANDOFF.read_bytes())
     verify_handoff(accepted, previous, boot)
     mark("display_proof")
@@ -924,6 +929,51 @@ def validate(req, proof, seen, denials):
     return dict(request=req, proof=proof, **SUCCESS, **denials)
 
 
+def browser_tags(status):
+    tags = []
+    for name in ("state", "internet_access", "step"):
+        tag = status.get(name)
+        if tag in (
+            "stopped",
+            "failed",
+            "waiting_internet",
+            "starting",
+            "running",
+            "countdown",
+            "offline",
+            "online",
+            "checking",
+            "waiting_session",
+            "update_maintenance",
+            "start_chrome",
+            "chrome_closed_manual",
+            "chrome_closed_programmatically",
+        ):
+            tags.append(tag)
+    for reason in (
+        "early_protection_failed",
+        "kiosk-navigation",
+        "launch identity",
+        "Running Chrome",
+        "DevTools",
+        "installed version",
+        "Connection refused",
+        "timed out",
+        "Permission denied",
+        "Handshake",
+        "denied",
+        "refused",
+        "browser_exited",
+        "Wayland",
+        "Chrome-profilen",
+        "not match",
+        "not found",
+    ):
+        if reason in str(status.get("error")):
+            tags.append(reason.replace(" ", "_").replace("-", "_"))
+    return tags
+
+
 def diagnostics():
     # Keep logs private even on setup failure. Emit only fixed tags and source locations.
     for path in ("events", "display-events"):
@@ -952,7 +1002,16 @@ def diagnostics():
             logs = command(
                 "journalctl", "-b", "--no-pager", "-o", "cat", "-n", "90", "-u", name
             )
+            for rc in sorted(set(re.findall(r"net_error (-[0-9]{1,4})\b", logs)))[:8]:
+                mark("chrome_net_error_" + rc[1:])
             for tag in (
+                "DevTools listening",
+                "ERR_NAME_NOT_RESOLVED",
+                "handshake failed",
+                "Unable to load",
+                "Failed to parse",
+                "NSS",
+                "browser_start_retry",
                 "unmanaged",
                 "unavailable",
                 "carrier",

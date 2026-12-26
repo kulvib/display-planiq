@@ -275,29 +275,36 @@ def test_display_delivery_must_be_observed_on_acceptance_boot():
     assert not customer.display_proof(screen, "b")
 
 
-def test_offline_browser_trust_is_scoped_to_disposable_user(tmp_path, monkeypatch):
-    import os
-    import shutil
-    import subprocess
-    from types import SimpleNamespace
+def test_browser_policy_permits_only_guest_hostname(tmp_path):
+    import base64
+    import ssl
 
-    if not shutil.which("certutil") or os.getuid() == 0:
-        pytest.skip("Disposable unprivileged NSS test")
-    original = subprocess.check_output
-
-    def as_current_user(cmd, **kwargs):
-        if "user" in kwargs:
-            assert kwargs.pop("user") == os.getuid()
-            assert kwargs.pop("group") == os.getgid()
-            assert kwargs.pop("extra_groups") == ()
-        return original(cmd, **kwargs)
-
-    monkeypatch.setattr(subprocess, "check_output", as_current_user)
-    account = SimpleNamespace(
-        pw_dir=str(tmp_path), pw_uid=os.getuid(), pw_gid=os.getgid()
-    )
     ca = tmp_path / "ca.crt"
     customer.certificates(tmp_path, ca)
-    customer.browser_ca(account, ca)
-    with pytest.raises(ValueError):
-        customer.browser_ca(account, ca)
+    root = tmp_path / "policies/managed"
+    customer.browser_ca(root, ca)
+    path = root / "cf-disposable.json"
+    assert path.stat().st_mode & 0o777 == 0o644
+    assert json.loads(path.read_text()) == {
+        "CACertificatesWithConstraints": [
+            {
+                "certificate": base64.b64encode(
+                    ssl.PEM_cert_to_DER_cert(ca.read_text())
+                ).decode(),
+                "constraints": {"permitted_dns_names": [customer.HOST]},
+            }
+        ]
+    }
+    with pytest.raises(FileExistsError):
+        customer.browser_ca(root, ca)
+
+
+def test_browser_observations_never_export_raw_values():
+    assert customer.browser_tags(
+        {
+            "state": "starting",
+            "internet_access": "online",
+            "error": "kiosk-navigation https://private.test/?s=secret",
+            "step": "secret",
+        }
+    ) == ["starting", "online", "kiosk_navigation"]
