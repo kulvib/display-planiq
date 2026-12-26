@@ -27,6 +27,7 @@ from service1.clientflow_rotation_planning import fingerprint
 PROTOCOL = "clientflow-pr-domain-services-v3"
 ROOT = Path("/opt/cf-lab")
 ETC = Path("/etc/clientflow")
+CAPTURE = "clientflow-remote-desktop-capture.service"
 AGENTS = {
     name: "clientflow-" + name.replace("_", "-") + "-agent.service"
     for name in ("status", "display", "livestream", "remote_desktop", "terminal", "system")
@@ -214,6 +215,17 @@ def listener(work, url, expected):
             worker.join(timeout=5)
 
 
+def failure_details(unit):
+    # Only bounded metadata. Never forward a journal message or credentials.
+    log = command("journalctl", "--boot", "--no-pager", "-o", "cat", "-n", "50", "-u", unit)
+    for reason in re.findall(r"\b([A-Za-z]+Error|CLIENTFLOW_PLATFORM_PREPARE_FAILED)\b", log)[-3:]:
+        mark("unit_" + reason[:40])
+    for name in ("ExecMainStatus", "NRestarts"):
+        value = command("systemctl", "show", unit, "-p", name, "--value").strip()
+        if value.isdecimal():
+            mark(name + "_" + value[:4])
+
+
 def observe(units, events, timeout=150):
     deadline = time.monotonic() + timeout
     for name, event in events.items():
@@ -234,6 +246,8 @@ def observe(units, events, timeout=150):
             mark("inactive_" + unit.replace("-", "_").replace(".", "_"))
             if state in {"activating", "deactivating", "failed", "inactive", "reloading"}:
                 mark(state)
+            if unit in AGENTS.values():
+                failure_details(unit)
             raise ValueError("Inactive unit")
         if unit.endswith(".socket"):
             definition = (Path("/etc/systemd/system") / unit).read_text()
@@ -381,6 +395,17 @@ def exercise(req, phase):
         mark("tmpfiles")
         command("systemd-tmpfiles", "--create", str(layout.tmpfiles_file))
         command("systemctl", "daemon-reload")
+        # The approved predecessor requests capture cleanup even on
+        # pre-handshake transport errors. Bring up its real socket service
+        # and platform prerequisites before accepting any agent observations.
+        mark("platform_capture")
+        try:
+            command("systemctl", "start", "clientflow-remote-desktop-capture.socket", CAPTURE, timeout=180)
+            command("systemctl", "is-active", CAPTURE)
+        except subprocess.SubprocessError:
+            failure_details("clientflow-platform-prepare.service")
+            failure_details(CAPTURE)
+            raise
         mark("start")
         command("systemctl", "start", *units, timeout=240)
 
@@ -427,6 +452,7 @@ def exercise(req, phase):
                     "systemctl",
                     "stop",
                     *reversed(units),
+                    CAPTURE,
                     "clientflow-kiosk-lockdown-broker.service",
                     timeout=150,
                 )

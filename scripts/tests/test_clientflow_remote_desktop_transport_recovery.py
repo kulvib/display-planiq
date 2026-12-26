@@ -65,3 +65,62 @@ def test_capture_fault_cleanup_survives_closed_transport():
         assert 's1' not in agent.stream_tasks
         agent._stop_capture_if_idle.assert_awaited_once()
     asyncio.run(scenario())
+
+
+def test_cleanup_handles_missing_socket_and_timeout(tmp_path, monkeypatch):
+    from clientflow_runtime import remote_desktop_agent as rd
+
+    agent = _fixture()
+    monkeypatch.setattr(rd, "CAPTURE_SOCKET", str(tmp_path / "absent.sock"))
+    asyncio.run(agent._capture_lifecycle_call("close_worker"))
+
+    def timeout(*args, **kwargs):
+        raise TimeoutError("local timeout")
+
+    monkeypatch.setattr(rd, "call", timeout)
+    asyncio.run(agent._capture_lifecycle_call("stop_capture"))
+    assert agent.logger.events == ["capture_lifecycle_failed"] * 2
+
+
+def test_token_outage_never_starts_idle_capture_but_sessions_still_close(monkeypatch):
+    from types import SimpleNamespace
+    from clientflow_runtime import remote_desktop_agent as rd
+
+    class Outage:
+        def websocket_url(self, path):
+            return "wss://invalid.example" + path
+
+        def websocket_headers(self):
+            raise rd.TransportError("unavailable", status_code=503)
+
+    async def scenario(with_session):
+        agent = _fixture()
+        agent.transport = Outage()
+        agent.credential = SimpleNamespace(client_id=1)
+        agent.control_ws = None
+        agent.control_sessions = {"s"} if with_session else set()
+        agent.stream_tasks = {}
+        agent.native_rdp_tasks = {}
+        agent.input_demand = asyncio.Event()
+        agent._close_mutter_if_idle = AsyncMock()
+        agent._stop_functional_rdp = AsyncMock()
+        agent._stop_all_managed_rdp = AsyncMock()
+        agent._release_session_input = AsyncMock()
+        retry = asyncio.Event()
+
+        async def backoff(delay):
+            retry.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(rd.asyncio, "sleep", backoff)
+        task = asyncio.create_task(agent._channel("control"))
+        try:
+            await asyncio.wait_for(retry.wait(), 2)
+            assert agent._close_mutter_if_idle.await_count == int(with_session)
+            assert agent._release_session_input.await_count == int(with_session)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    for with_session in (False, True):
+        asyncio.run(scenario(with_session))

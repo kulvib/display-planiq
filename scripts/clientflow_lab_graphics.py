@@ -18,9 +18,6 @@ PACKAGES = (
     "libgl1-mesa-dri",
     "dbus-daemon",
     "libglib2.0-bin",
-    "python3-gi",
-    "python3-gi-cairo",
-    "gir1.2-gtk-4.0",
     "gir1.2-gdkpixbuf-2.0",
     "fonts-dejavu-core",
 )
@@ -56,6 +53,22 @@ def root_extent(table):
     offset, size = root["start"] * 512, root["size"] * 512
     require(0 < offset < offset + size <= 12 * 1024**3, "Unexpected root extent")
     return offset, size
+
+
+def platform_packages(status):
+    lock = Path(__file__).resolve().parents[1] / "client/release/runtime-platform-inputs.lock.json"
+    host = json.loads(lock.read_bytes())["host_requirements"]
+    names = [row["package"] for row in host["packages"]]
+    require(
+        host["version_id"] == "26.04"
+        and host["architecture"] == "amd64"
+        and names
+        and all(re.fullmatch(r"[a-z0-9][a-z0-9.+-]+", n) for n in names),
+        "Wrong platform package contract",
+    )
+    if not any(f"Package: {name}\n".encode() in status for name in ("chrony", "systemd-timesyncd")):
+        names.append("chrony")
+    return sorted(set(names).union(PACKAGES))
 
 
 def prepare(directory, cloud):
@@ -117,10 +130,10 @@ def prepare(directory, cloud):
                 "--download-only",
                 "-qy",
                 "install",
-                *PACKAGES,
+                *platform_packages(status.read_bytes()),
             ],
             check=True,
-            timeout=420,
+            timeout=900,
         )
         dest = directory / "graphics"
         dest.mkdir()

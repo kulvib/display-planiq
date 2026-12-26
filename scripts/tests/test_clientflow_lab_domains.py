@@ -216,3 +216,11 @@ def test_closed_release_review_rejects_unexpected_approval(monkeypatch):
     monkeypatch.setattr(approvals, "REVIEWED_SERVER_PAIRS", frozenset({"unexpected"}))
     with pytest.raises(ValueError):
         release_review(lab.matrix())
+
+
+def test_desktop_media_includes_full_platform_dependencies():
+    from scripts.clientflow_lab_graphics import platform_packages
+
+    packages = platform_packages(b"Package: systemd-timesyncd\n")
+    assert set(packages) >= {"gnome-shell", "gstreamer1.0-pipewire", "rfkill", "gir1.2-gtk-4.0"}
+    assert "chrony" not in packages and "chrony" in platform_packages(b"")
