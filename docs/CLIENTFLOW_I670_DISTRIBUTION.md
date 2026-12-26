@@ -178,3 +178,34 @@ This exercise does not cover the public installer from online preclaim through g
 * **C.** Archive protocol v4 replaces the two-field identity fixture with a disposable TLS claim and six persisted domain credentials plus update identity. Require 22 unique registration digests preserved through interruption, recovery, retry and reboot. These guests still simulate unit health. Only the two dedicated desktop guests run systemd health checks.
 * **D.** Keep all original direct tests. Additionally exercise 1250, 1251, 1252 and 1254 through retained 1255 to 1273, using both installed generations of transaction code in the same private layout. Each hop requires an independent authenticated transfer. Never manufacture a missing preparation seal. Check the original seal written by 1255 for 1273. No new release or fourth permanent slot is needed. The route planner cannot grant the missing revision-specific transitions. Runtime admission remains closed until separate release and deployment review.
 * **E–F.** Include PR_RETAINED_ROUTE and PR_CUSTOMER_REBOOT in the offline review. Require 50 distinct boots, the same merge preview, exact registration and guest kit bindings and the same PR candidate for both desktop VMs. The projected three slots (1255, 1273, 1274) and Server/Local pair fingerprints are review data only. Do not delete 1272 or authorize any pair from this output. Open production requires a canonical build, reviewed policy and storage transition, the full registered desktop matrix and independent live qualification.
+
+## I682 — Registered archive paths and rotation
+
+On a candidate PR, each of the 22 existing archive VMs also runs a separate
+root-owned systemd installation. The unprivileged archive replay still tests
+the historical transaction and interruption. Its simulated health result
+cannot stand in for the service installation. The second installation uses
+the reviewed transaction code and original bundles in an isolated Ubuntu
+guest, a synthetic registration, a single disposable approval, no continuing
+token grants and a virtual GNOME Wayland seat. Check active release, exact
+installed history, high-water mark, 14 services, 10–13 sockets, six domain
+requests and the display service's GUI process on every stop and after reboot.
+
+The 18 direct and four two-leg paths give 26 transitions and 70 observations.
+The four pre-seal predecessors must use separate operation IDs via 1255.
+Recompute the next step from settled state. No pre-pruning, partial path or
+automatic second deployment is allowed. The retained transfer exercise
+and guest service installation share operation IDs and verified bundle
+identities. The guest uses offline media. It does not receive a field order.
+Review the complete record set with scripts/review_clientflow_lab.py against
+one exact merge preview. Reject v4-only records, missing paths, reused IDs,
+unrelated transfers, substituted media or mixed commits.
+
+Protect the 1255 bridge in both the closed successor plan from 1273 and its
+live dependency recheck. An additional protected 1272 blocks rotation.
+Server wins for a retained target. A missing Server artifact cannot authorize
+a Local order. The exact immutable pair must independently be reviewed for
+the chosen transport. Both production pair sets remain empty. A 1274 PR build
+cannot authorize publication, deletion, installation, rollback, direct
+certification, live evidence or production opening. The customer VM still
+tests the shipping denial before exercising its CI-only catalog.

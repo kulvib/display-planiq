@@ -1,4 +1,4 @@
-"""Revalidate bounded I681 records from one successful PR run. No deployment authority."""
+"""Revalidate bounded I682 records from one successful PR run. No deployment authority."""
 
 import argparse
 from collections import Counter
@@ -130,11 +130,63 @@ def review_routes(plan, records, commit, seen):
         seen.update(ops)
 
 
+def review_services(plan, archives, routes, commit, seen, domain, customer):
+    by_id = {a["source"]: a for a in archives}
+    assisted = {r["source"]: r["operations"] for r in routes}
+    require(
+        len(archives) == len(by_id) == 22 and set(by_id) == set(plan.sources),
+        "Incomplete service matrix",
+    )
+    observations = []
+    identities = {a["proof"]["identity_sha256"] for a in archives}
+    for lane in range(lab.LANES):
+        cases = [by_id[sid] for sid in lab.sources(plan, lane)]
+        media = {a["request"].get("graphics_sha256") for a in cases}
+        if lane in (2, 3):
+            media.add((domain if lane == 2 else customer)["request"]["graphics_sha256"])
+        require(len(media) == 1 and None not in media, "Mixed registered desktop media")
+        for a in cases:
+            req = a["request"]
+            require(
+                req["protocol"] == lab.registered.PROTOCOL
+                and req["service_route"]["commit"] == commit
+                and a["systemd_transaction"] is a["logind_wayland"] is True
+                and a["registered_path"] == lab.registered.schedule(req)
+                and a["proof"]["service_plan"] == lab.registered.binding(req),
+                "Missing registered service proof",
+            )
+            ops = req["service_route"]["operations"]
+            if a["source"] in assisted:
+                require(ops == assisted[a["source"]], "Unrelated retained transfer")
+            else:
+                require(len(ops) == 1 and ops[0] not in seen, "Replayed update")
+                seen.update(ops)
+            observations.extend(a["registered_path"])
+            identities.add(a["proof"]["service_identity"])
+    require(
+        len(identities) == 44
+        and len(observations) == 70
+        and all(len({a["proof"][key] for a in archives}) == 22 for key in lab.registered.FIELDS),
+        "Reused credentials or incomplete service history",
+    )
+    return dict(
+        registered_service_paths=len(archives),
+        registered_service_observations=len(observations),
+        registered_transitions=len(observations) - 2 * len(archives),
+        agent_checks=sum(entry["agents"] for entry in observations),
+        service_checks=sum(entry["services"] for entry in observations),
+        socket_checks=sum(entry["sockets"] for entry in observations),
+    )
+
+
 def rotation(plan, candidate, refs):
-    from service1.clientflow_distribution_route import INTERMEDIATE
+    from service1.clientflow_distribution_route import INTERMEDIATE, protected_bridges
+    from service1.clientflow_managed_release_registry import load_registry
+    from service1.clientflow_rollback_pair_policy import permits, transport_for
 
     require(
-        plan.retained == {INTERMEDIATE, SERVER, "clientflow-1.4.22-seq-1272"}
+        protected_bridges(load_registry()) == {INTERMEDIATE}
+        and plan.retained == {INTERMEDIATE, SERVER, "clientflow-1.4.22-seq-1272"}
         and candidate["target_release_id"] == TOP
         and candidate["target_release_sequence"] == 1274,
         "Unexpected retention policy",
@@ -143,6 +195,12 @@ def rotation(plan, candidate, refs):
     pairs = {}
     for kind, tid in (("server", SERVER), ("local", LOCAL)):
         ref = refs[tid]
+        require(
+            ref["snapshot"]["target_release_id"] == tid
+            and transport_for(tid, projected) == kind
+            and not permits(candidate, ref["snapshot"], kind, projected),
+            "Rollback authority changed",
+        )
         pairs[kind] = lab.fingerprint(
             dict(
                 source=candidate,
@@ -283,6 +341,9 @@ def review(records, commit):
     )
     require(len({c["proof"]["identity_sha256"] for c in archives}) == 22, "Reused enrollment")
     review_routes(plan, records["PR_RETAINED_ROUTE"], commit, seen)
+    services = review_services(
+        plan, archives, records["PR_RETAINED_ROUTE"], commit, seen, domain, customer
+    )
     (rollback,) = records["PR_ROLLBACK_PREPARATION"]
     ref = refs[SERVER]
     require(
@@ -333,6 +394,7 @@ def review(records, commit):
         distinct_boot_ids=50,
         customer_handoff=customer["final_status"],
         registered_archive_identities=len(archives),
+        **services,
         retained_delivery_routes=len(records["PR_RETAINED_ROUTE"]),
         rotation=rotation(plan, candidate, refs),
         authenticated_assisted_deliveries=len(transfers),

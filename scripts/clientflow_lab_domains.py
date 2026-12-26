@@ -253,7 +253,7 @@ def failure_details(unit):
             mark(name + "_" + value[:4])
 
 
-def observe(units, events, timeout=150):
+def observe(units, events, timeout=150, *, socket_count=13):
     deadline = time.monotonic() + timeout
     for name, event in events.items():
         if not event.wait(max(0, deadline - time.monotonic())):
@@ -281,7 +281,7 @@ def observe(units, events, timeout=150):
             (path,) = re.findall(r"^ListenStream=(/run/clientflow/[a-z0-9-]+[.]sock)$", definition, re.M)
             require(Path(path).is_socket() and path not in paths, "Missing or duplicate socket")
             paths.add(path)
-    require(len(paths) == 13, "Wrong socket inventory")
+    require(len(paths) == socket_count, "Wrong socket inventory")
     invocations = {}
     for domain, name in AGENTS.items():
         mark("verify_" + domain)
@@ -311,12 +311,12 @@ def observe(units, events, timeout=150):
     return invocations
 
 
-def unit_scope(tx, release):
+def unit_scope(tx, release, *, socket_count=13):
     services, sockets = tx._expected_active_units(release)
     require(
         len(set(services)) == len(services) == 14
         and set(AGENTS.values()) <= set(services)
-        and len(set(sockets)) == len(sockets) == 13
+        and len(set(sockets)) == len(sockets) == socket_count
         and all(re.fullmatch(r"clientflow-[a-z0-9-]+\.socket", s) for s in sockets),
         "Incomplete domain service scope",
     )

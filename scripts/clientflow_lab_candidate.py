@@ -223,6 +223,9 @@ def replay(directory, lane):
         candidate, installer, bundle, target, snapshot = build(
             Path(tmp), media / (plan.target_id + ".tar"), plan, commit, version, sequence
         )
+        if lane in (0, 1):
+            (chrome,) = (bundle.parent / "inputs").rglob("google-chrome-stable_*.deb")
+            lab.graphics.prepare(directory, directory / lab.IMAGE, chrome)
         if lane == 2:
             # One extra NIC-less VM on a five-source lane, inside envelope lifetime.
             lab.service_guest(directory, snapshot, bundle, refs[plan.target_id])

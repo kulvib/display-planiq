@@ -125,6 +125,8 @@ def deliver(directory, lane):
         from scripts.clientflow_lab_route import exercise
 
         route = exercise(directory, plan, sid, root, os.environ["GITHUB_SHA"])
+        with (directory / "route.json").open("x") as out:
+            json.dump(route, out)
         print("PR_RETAINED_ROUTE=" + json.dumps(route, sort_keys=True), flush=True)
         received.chmod(0o400)
         os.link(received, directory / "assisted.tar")

@@ -57,3 +57,79 @@ def next_hop(route, installed, *, active, highest, staged, busy):
         if fingerprint(installed) == fingerprint(route[previous]):
             return route[following].copy()
     raise ValueError("Source differs from retained route")
+
+
+def registered_path(plan, sid):
+    """Compile the one monotone path through retained media, without granting an order."""
+    require(plan == matrix() and sid in plan.sources, "Unreviewed source")
+    missing = review_matrix(plan)[sid]
+    if missing == MISSING:
+        route = retained_route(plan, sid)
+        return [route["source"], route["via"], route["target"]]
+    require(missing is None and plan.target_id in plan.retained, "Unsupported path")
+    return [plan.sources[sid], plan.target]
+
+
+def select_transition(plan, sid, installed, *, active, highest, staged, busy, permanent, pending):
+    """Select one leg only. Recompute from the durable installation at each boundary.
+
+    The caller must independently verify a successful order before advancing
+    from the bridge. No release is ever evicted to make a plan fit.
+    """
+    path = registered_path(plan, sid)
+    index = next((i for i, snap in enumerate(path) if snap["target_release_id"] == active), None)
+    require(
+        index is not None
+        and index < len(path) - 1
+        and fingerprint(installed) == fingerprint(path[index])
+        and type(highest) is int
+        and highest == installed["target_release_sequence"]
+        and staged is None
+        and busy is False
+        and pending is False
+        and isinstance(permanent, dict)
+        and 1 <= len(permanent) < 3,
+        "Unsettled transition or full inventory",
+    )
+    known = {**plan.sources, plan.target_id: plan.target}
+    for rid, digest in permanent.items():
+        require(
+            rid in known
+            and known[rid]["bundle_sha256"] == digest
+            and known[rid]["target_release_sequence"] <= highest,
+            "Unverified local installation",
+        )
+    require(
+        all(row["target_release_id"] in permanent for row in path[: index + 1]),
+        "Missing rollback predecessor",
+    )
+    following = path[index + 1]
+    require(
+        following["target_release_id"] in plan.retained
+        and following["target_release_sequence"] > highest
+        and len(permanent) + len(path) - index - 1 <= 3,
+        "No retained capacity for the entire route",
+    )
+    return following.copy()
+
+
+def protected_bridges(current):
+    """Keep the reviewed bridge during rotation even if all old clients are offline."""
+    from .clientflow_distribution_seals import TARGET
+    from .clientflow_managed_release_registry import release_record
+
+    if current["active"]["target_release_id"] != TARGET:
+        return set()
+    plan = matrix()
+    require(fingerprint(current) == plan.registry_sha256, "Unreviewed predecessor registry")
+    bridges = {
+        retained_route(plan, sid)["via"]["target_release_id"]
+        for sid, reason in review_matrix(plan).items()
+        if reason == MISSING
+    }
+    require(
+        bridges == {INTERMEDIATE}
+        and all(release_record(current, rid)["snapshot"] == plan.sources[rid] for rid in bridges),
+        "Required intermediate is unavailable",
+    )
+    return bridges

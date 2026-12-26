@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "backend")]
 from scripts import clientflow_distribution_vm as vm
 from scripts import clientflow_lab_domains as domains, clientflow_lab_customer as customer
-from scripts import clientflow_lab_graphics as graphics
+from scripts import clientflow_lab_graphics as graphics, clientflow_lab_registered as registered
 from scripts.clientflow_lab_guest import PROTOCOL, SHA, check_request, proof_fields
 from scripts.prepare_clientflow_distribution_lab import build
 from service1.clientflow_distribution import matrix, DIGEST, NO_GRANT
@@ -61,6 +61,9 @@ echo '@SHA@  /run/cf-seed/kit.tar' | sha256sum --check
 tar --no-same-owner -xf /run/cf-seed/kit.tar -C /opt/cf-lab
 install -m 0444 /run/cf-seed/source.tar /opt/cf-lab/source.tar
 install -m 0444 /run/cf-seed/target.tar /opt/cf-lab/target.tar
+if test -f /run/cf-seed/via.tar; then
+  install -m 0444 /run/cf-seed/via.tar /opt/cf-lab/via.tar
+fi
 umount /run/cf-seed
 echo '@SHA@' > /opt/cf-lab/kit.sha256
 cat >/etc/systemd/system/cf-archive-proof.service <<'UNIT'
@@ -193,6 +196,13 @@ def make_seed(work, req, kit, media, *, pr_bundle=None):
         (pr_bundle is not None) == (req["protocol"] in (domains.PROTOCOL, customer.PROTOCOL)),
         "Wrong VM media type",
     )
+    extra = []
+    if req["protocol"] == registered.PROTOCOL:
+        path = registered.stops(req)
+        if len(path) == 3:
+            via = media / (path[1]["target_release_id"] + ".tar")
+            vm.verified_file(via, path[1]["bundle_sha256"], size=path[1]["bundle_size"])
+            extra.append("via.tar=" + str(via))
     data = work / "user-data"
     meta = work / "meta-data"
     network = work / "network-config"
@@ -214,8 +224,13 @@ def make_seed(work, req, kit, media, *, pr_bundle=None):
             str(meta),
             str(kit),
             str(network),
-            *(["api.tar=" + str(kit.parent / "api.tar")] if req["protocol"] == customer.PROTOCOL else []),
-            *(["graphics=" + str(kit.parent / "graphics")] if pr_bundle is not None else []),
+            *(
+                ["api.tar=" + str(kit.parent / "api.tar")]
+                if req["protocol"] == customer.PROTOCOL
+                else []
+            ),
+            *(["graphics=" + str(kit.parent / "graphics")] if "graphics_sha256" in req else []),
+            *extra,
             *[
                 name
                 + ".tar="
@@ -311,6 +326,19 @@ def validate(proof, req, seen):
         )
 
     case = dict(source=sid, preparation=req["preparation"], request=req, proof=proof, **DENIALS)
+    if req["protocol"] == registered.PROTOCOL:
+        require(
+            proof["service_plan"] == registered.binding(req)
+            and len({proof[k] for k in proof}) == len(proof),
+            "Unbound or substituted service observation",
+        )
+        case.update(
+            registered_path=registered.schedule(req),
+            systemd_transaction=True,
+            runtime_token_grants=0,
+            synthetic_approval=True,
+            logind_wayland=True,
+        )
     if req["protocol"] == domains.PROTOCOL:
         require(proof["gui_sha256"] == domains.gui_binding(req), "Wrong registered desktop proof")
         case.update(
@@ -444,10 +472,12 @@ def read_progress(path, req, *, complete=False):
         and set(before) == proof_fields(req),
         "State changed across boots",
     )
-    return dict(request_sha256=fingerprint(req), boot=start["boot"], reboot=end["boot"], **extra, **before)
+    return dict(
+        request_sha256=fingerprint(req), boot=start["boot"], reboot=end["boot"], **extra, **before
+    )
 
 
-def execute(directory, plan, sid, kit_sha, seen):
+def execute(directory, plan, sid, kit_sha, seen, *, desktop=None):
     require(shutil.disk_usage(directory).free > 6 * 1024**3, "Insufficient scratch")
     req = dict(
         protocol=PROTOCOL,
@@ -464,6 +494,21 @@ def execute(directory, plan, sid, kit_sha, seen):
         req.update(uuid=row["operation"], delivery=row)
         vm.verified_file(
             directory / "assisted.tar", plan.target["bundle_sha256"], size=plan.target["bundle_size"]
+        )
+    if desktop is not None:
+        operations = [str(uuid.uuid4())]
+        if "delivery" in req:
+            route = json.loads(
+                (directory / "route.json").read_bytes(), object_pairs_hook=vm.unique_pairs
+            )
+            require(
+                route["source"] == sid and route["commit"] == os.environ["GITHUB_SHA"], "Mixed routes"
+            )
+            operations = route["operations"]
+        req.update(
+            protocol=registered.PROTOCOL,
+            graphics_sha256=desktop,
+            service_route=dict(commit=os.environ["GITHUB_SHA"], operations=operations),
         )
     check_request(req)
     return run_guest(directory, req, sid, seen)
@@ -529,7 +574,7 @@ def run_guest(directory, req, sid, seen, *, pr_bundle=None):
                 "-b",
                 str(directory / IMAGE),
                 str(work / "disk.qcow2"),
-                "12G",
+                "20G" if req["protocol"] == registered.PROTOCOL else "12G",
             ],
             check=True,
             timeout=30,
@@ -555,7 +600,11 @@ def run_guest(directory, req, sid, seen, *, pr_bundle=None):
                             print("LAB_PROGRESS", sid, stages(req)[reported], round(elapsed), flush=True)
                             reported += 1
                         require(elapsed < 360 or frames, "No boot receipt before guest deadline")
-                        require(elapsed < (1800 if pr_bundle else 1320), "Guest deadline")
+                        require(
+                            elapsed
+                            < (1800 if pr_bundle or req["protocol"] == registered.PROTOCOL else 1320),
+                            "Guest deadline",
+                        )
                         time.sleep(2)
                     require(proc.returncode == 0, "Guest process failed")
                 finally:
@@ -597,6 +646,18 @@ def replay(directory, lane):
     info = vm.verified_file(kit, digest)
     seen = set()
 
+    desktop = None
+    if os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+        from scripts import clientflow_general_candidate_contract as contract
+
+        version, spec = contract.identity(ROOT)
+        if (version, spec["release_sequence"]) != (
+            plan.target["target_version"],
+            plan.target["target_release_sequence"],
+        ):
+            desktop = graphics.inventory(directory / "graphics")
+            print("REGISTERED_MEDIA=" + desktop, flush=True)
+
     def one(sid):
         require_host(directory)
         print("LAB_START=" + sid, flush=True)
@@ -606,7 +667,7 @@ def replay(directory, lane):
                 snapshot["bundle_sha256"],
                 size=snapshot["bundle_size"],
             )
-        case = execute(directory, plan, sid, digest, set())
+        case = execute(directory, plan, sid, digest, set(), desktop=desktop)
         vm.unchanged(cloud, directory / IMAGE)
         vm.unchanged(info, kit)
         return case
@@ -619,7 +680,9 @@ def replay(directory, lane):
             width = batch_width(bool(seen), directory)
             batch, pending = pending[:width], pending[width:]
             for case in pool.map(one, batch):
-                require(case == validate(case["proof"], case["request"], seen), "Repeated lane observation")
+                require(
+                    case == validate(case["proof"], case["request"], seen), "Repeated lane observation"
+                )
                 print("ARCHIVE_REBOOT_OBSERVED=" + json.dumps(case, sort_keys=True), flush=True)
     print(json.dumps(dict(lane=lane, observed=selected, total_required=len(plan.sources), **DENIALS)))
 

@@ -23,6 +23,7 @@ from service1.clientflow_managed_release_registry import require
 from service1.clientflow_rotation_planning import fingerprint
 from scripts import clientflow_legacy_preparation as bridge
 from scripts import clientflow_lab_domains as domains, clientflow_lab_customer as customer
+from scripts import clientflow_lab_registered as registered
 from scripts.clientflow_distribution_vm import PORT, unique_pairs
 
 WORK = Path("/cf")
@@ -45,7 +46,7 @@ def check_request(req):
         fields.add("delivery")
         receipt = req["delivery"]
         require(
-            req["protocol"] == PROTOCOL
+            req["protocol"] in (PROTOCOL, registered.PROTOCOL)
             and req["preparation"] == bridge.ASSISTED
             and set(receipt)
             == {
@@ -66,6 +67,10 @@ def check_request(req):
             and receipt["replay_status"] == 403,
             "Invalid assisted transfer",
         )
+    if req["protocol"] == registered.PROTOCOL:
+        fields.update(("graphics_sha256", "service_route"))
+        require(DIGEST.fullmatch(req.get("graphics_sha256", "")), "Missing desktop package inventory")
+        registered.check(req)
     if req["protocol"] == customer.PROTOCOL:
         fields.add("api_sha256")
         require(DIGEST.fullmatch(req.get("api_sha256", "")), "Missing API media")
@@ -75,7 +80,7 @@ def check_request(req):
     require(
         set(req) == fields
         and req["image_sha256"] == SHA
-        and req["protocol"] in (PROTOCOL, domains.PROTOCOL, customer.PROTOCOL)
+        and req["protocol"] in (PROTOCOL, registered.PROTOCOL, domains.PROTOCOL, customer.PROTOCOL)
         and str(uuid.UUID(req["uuid"])) == req["uuid"]
         and all(DIGEST.fullmatch(req[k]) for k in ("nonce", "image_sha256", "kit_sha256")),
         "Unexpected lab request",
@@ -105,6 +110,8 @@ def proof_fields(req):
         fields.add("approved_preparer_sha256")
     if req["edge"]["source"]["target_release_sequence"] == 1272:
         fields.add("fresh_install_sha256")
+    if req["protocol"] == registered.PROTOCOL:
+        fields.update(registered.FIELDS)
     return fields
 
 
@@ -212,7 +219,9 @@ def archive_user(req, phase):
             and state["active_release_id"] == sid
             and state["staged_release_id"] == tid
             and state["activation_intent"] is None
-            and tx.install_coordinator.snapshot(root=layout.path("/var/lib/clientflow/install-coordinator"))
+            and tx.install_coordinator.snapshot(
+                root=layout.path("/var/lib/clientflow/install-coordinator")
+            )
             == dict(schema_version=1, owner="update_clientflow", operation_id=req["uuid"]),
             "Lost interrupted transaction",
         )
@@ -305,6 +314,8 @@ def boundary():
     req = json.loads(raw, object_pairs_hook=unique_pairs)
     check_request(req)
     installed = req["protocol"] in (domains.PROTOCOL, customer.PROTOCOL) and INITIAL.is_file()
+    if req["protocol"] == registered.PROTOCOL:
+        installed = BEFORE.is_file()
     for path in (Path("/etc/clientflow"), Path("/opt/clientflow")):
         require(
             (path.is_dir() and not path.is_symlink() and path.stat().st_uid == 0)
@@ -356,6 +367,8 @@ def supervise():
             for name in ("source", "target"):
                 print("CF_PHASE_" + name, flush=True)
                 check_media(ROOT / (name + ".tar"), req["edge"][name])
+            if req["protocol"] == registered.PROTOCOL and len(registered.stops(req)) == 3:
+                check_media(ROOT / "via.tar", registered.stops(req)[1])
             emit(req, "verified_media")
         print("CF_RUNNING_" + phase, flush=True)
         if req["protocol"] == customer.PROTOCOL:
@@ -364,6 +377,8 @@ def supervise():
         if req["protocol"] == domains.PROTOCOL:
             proof = domains.exercise(req, phase)
         else:
+            actual = req["protocol"] == registered.PROTOCOL
+            services = registered.observe(req, phase) if actual and phase == "rebooted" else {}
             result = subprocess.run(
                 ["/usr/bin/python3", "-IB", str(Path(__file__).resolve()), phase],
                 input=json.dumps(req).encode(),
@@ -378,6 +393,12 @@ def supervise():
                 check=True,
             )
             proof = json.loads(result.stdout, object_pairs_hook=unique_pairs)
+            if actual:
+                require(set(proof) == proof_fields(req) - registered.FIELDS, "Unexpected archive proof")
+                if phase == "prepare":
+                    services = registered.observe(req, phase)
+                require(set(services) == registered.FIELDS, "Incomplete registered proof")
+                proof.update(services)
         require(
             set(proof) == proof_fields(req) and all(DIGEST.fullmatch(v) for v in proof.values()),
             "Malformed observation",
@@ -405,12 +426,31 @@ def supervise():
         frames = re.findall(r'File "[^"]*/([a-zA-Z0-9_]+\.py)", line (\d+)', stderr)
         classes = re.findall(r"\b([A-Za-z]+Error|RegistryDenied):", stderr)
         phases = re.findall(r"CF_PHASE_(source|stage|recover|rebooted|fresh)", stderr)
-        if req["protocol"] in (domains.PROTOCOL, customer.PROTOCOL):
+        if req["protocol"] in (domains.PROTOCOL, customer.PROTOCOL, registered.PROTOCOL):
             from scripts import clientflow_lab_seat
 
             cause = error
             for _ in range(5):
                 classes.append(type(cause).__name__)
+                for tag in (
+                    "seal_missing",
+                    "seal_mismatch",
+                    "stable updater",
+                    "rollback",
+                    "quiesce",
+                    "activation",
+                    "runtime",
+                    "transaction",
+                    "staging",
+                    "release",
+                    "fresh_install",
+                    "credential",
+                    "provenance",
+                    "socket",
+                    "Kiosk",
+                ):
+                    if tag in str(cause):
+                        domains.mark("failure_" + tag.replace(" ", "_"))
                 for stage in getattr(cause, "failed_units", []):
                     domains.mark("failed_" + stage.replace("-", "_").replace(".", "_"))
                 frames.extend(

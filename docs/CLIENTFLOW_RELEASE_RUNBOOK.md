@@ -3417,3 +3417,14 @@ Require fresh physical evidence on 1273 for all 32 ordinary checks and
 the calendar cycle. Recheck coordinated media denials and Control Room
 receipts on the installed client. No archive result counts as physical
 rollback, successful installation or live browser qualification.
+
+### I682 — Recovering a closed successor proposal
+
+Keep automatic event delivery and the reserve checks at minutes 17 and 47
+of each hour. Retain the five-minute grace period and manual reconciliation.
+After an interruption, repeat the normal review with fresh evidence.
+The publisher can resume the same proposal only for the exact parent and
+regenerated tree. It rechecks the proposal ref and accepts at most one
+matching open PR for this repository and current main. A changed parent,
+tree, branch or ambiguous/closed PR stops publication. Inspect the reported
+stage before retrying. Never reset a proposal ref to make a review pass.
