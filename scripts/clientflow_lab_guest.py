@@ -14,6 +14,7 @@ import signal
 import stat
 import subprocess
 import sys
+import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -355,11 +356,44 @@ def emit(req, stage, **fields):
     CHANNEL.write_bytes(json.dumps(message, sort_keys=True).encode() + b"\n")
 
 
+def boot_metrics(req, phase):
+    """Report only bounded timing data, separately from the proof channel."""
+    try:
+        now = time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000
+        raw = subprocess.check_output(
+            [
+                "systemctl",
+                "show",
+                "--all",
+                "systemd-networkd-wait-online.service",
+                "--property=ExecMainStartTimestampMonotonic,ExecMainExitTimestampMonotonic",
+                "--property=Result,ExecMainStatus",
+            ],
+            timeout=3,
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        fields = dict(line.split("=", 1) for line in raw.splitlines())
+        start = int(fields["ExecMainStartTimestampMonotonic"]) // 1000
+        stop = int(fields["ExecMainExitTimestampMonotonic"]) // 1000
+        failure = int(fields["Result"] == "exit-code" and fields["ExecMainStatus"] == "1")
+        if 0 <= start <= now <= 1_800_000 and 0 <= stop <= now:
+            # One fixed-format write. No unit output or journal text.
+            with open("/dev/ttyS0", "wb", buffering=0) as serial:
+                serial.write(
+                    f"CF_BOOT_MS {fingerprint(req)} {phase} {now} {start} {stop} {failure} END\n".encode()
+                )
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError):
+        # A missing sample selects stock boot on the host. Never retry a guest.
+        return
+
+
 def supervise():
     print("CF_SUPERVISOR", flush=True)
     req = boundary()
     current = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     phase = "rebooted" if BEFORE.exists() else ("recovery" if INITIAL.exists() else "prepare")
+    boot_metrics(req, phase)
     emit(req, phase, boot=current)
     try:
         if phase == "prepare":
@@ -417,6 +451,7 @@ def supervise():
         before = json.loads(BEFORE.read_bytes())
         first = before.pop("boot")
         require(before == evidence and current != first, "Changed state or missing reboot")
+        boot_metrics(req, "verified_reboot")
         emit(req, "verified_reboot", **proof)
     except Exception as error:
         import traceback
