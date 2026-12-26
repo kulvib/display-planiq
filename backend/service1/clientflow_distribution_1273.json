@@ -1,0 +1,126 @@
+{
+  "schema": 1,
+  "registry_sha256": "a069fec8856e50eabaa268ed8eaf47e32066b1e6a175eda04652fdaccfc8f96e",
+  "security_sha256": "2507e5e05efd1a308b268cf1c7e27c0100555b58e932f80864edf90ca0e98925",
+  "revision": 23,
+  "target": "clientflow-1.4.23-seq-1273",
+  "replay_run": 51801164899,
+  "replay_job": 160144494255,
+  "records": {
+    "clientflow-1.4.0-seq-1250": {
+      "snapshot_sha256": "a5213751becf97df911e057c38778a8ee9f36213292dc40457f20bb1ba5edb93",
+      "transaction_sha256": "841360d4f1922b4ca37d598eb00feaf0b42e185296e71a654f13cb2513bb6892",
+      "writes_preparation_seal": false
+    },
+    "clientflow-1.4.1-seq-1251": {
+      "snapshot_sha256": "510ca40464782abe6a7e874dd7771ca4ed40b60a240dff432fdf18a11de448ea",
+      "transaction_sha256": "841360d4f1922b4ca37d598eb00feaf0b42e185296e71a654f13cb2513bb6892",
+      "writes_preparation_seal": false
+    },
+    "clientflow-1.4.2-seq-1252": {
+      "snapshot_sha256": "425e874c3ac56180ee80aa708e9711518e499617637007681e1c504a7bb2cdb3",
+      "transaction_sha256": "0f7667a76ff2e5af9f2187599a09ed2931a2a2c0f4e68d3b27f2c63468741204",
+      "writes_preparation_seal": false
+    },
+    "clientflow-1.4.4-seq-1254": {
+      "snapshot_sha256": "c68452214aae3150a38bbcdaace7fb3f29e9011803e02f7c052c54f618a16a8d",
+      "transaction_sha256": "5748aa7c6b0b0f4e41346dc0d694a56defee44859886e86b8351c75f2ed26d84",
+      "writes_preparation_seal": false
+    },
+    "clientflow-1.4.5-seq-1255": {
+      "snapshot_sha256": "b7b8108db51413d6db6176d1ad478b5189858c7879fdcc9e7cd389fd89e62674",
+      "transaction_sha256": "d45e8f0a90e1cb4a46ed210db5a372cf015848520722bbb98aca9a06f2e8ee68",
+      "writes_preparation_seal": true
+    },
+    "clientflow-1.4.6-seq-1256": {
+      "snapshot_sha256": "fffe852bcb0cc57e0e5136a961584b384ec87f71a81d282ffa04912bf7bc65cb",
+      "transaction_sha256": "37a17c2c2074bb28b10ceb20066714cc5d675cbb328dc16881272b9b47149f71",
+      "writes_preparation_seal": true
+    },
+    "clientflow-1.4.7-seq-1257": {
+      "snapshot_sha256": "0287586b604b2684b35b63d3e78735b75188635529b0f3162a90ded9eaa9e571",
+      "transaction_sha256": "37a17c2c2074bb28b10ceb20066714cc5d675cbb328dc16881272b9b47149f71",
+      "writes_preparation_seal": true
+    },
+    "clientflow-1.4.8-seq-1258": {
+      "snapshot_sha256": "1a8bc9d082f83697d95e41c4fc589118e2aff655686534d20018f9650b0e24fa",
+      "transaction_sha256": "95cbc8a9540bea73a7e1e38bd7905a5ef2bc8a569e0f057bcfaa7b6f7dc40e7b",
+      "writes_preparation_seal": true
+    },
+    "clientflow-1.4.9-seq-1259": {
+      "snapshot_sha256": "b26d86cfce1e5b29f58c3b7131068aca30cfe89765a6d7fa16141dceee5722f0",
+      "transaction_sha256": "38cb6ff2ec280f17cb1d49597d31550f7500961301af92b3bf0b1a84c3944d5f",
+      "writes_preparation_seal": true
+    },
+    "clientflow-1.4.10-seq-1260": {
+      "snapshot_sha256": "9bbfe23e1d31dd63d86ee0143f1c6e0018f5f31055daff273c2bebea6cb5c2f2",
+      "transaction_sha256": "38cb6ff2ec280f17cb1d49597d31550f7500961301af92b3bf0b1a84c3944d5f",
+      "writes_preparation_seal": true
+    },
+    "clientflow-1.4.11-seq-1261": {
+      "snapshot_sha256": "5908af2c20a89cf864bc09bcbef02bbe4a956995845b1c7f99b000858467fd19",
+      "transaction_sha256": "38cb6ff2ec280f17cb1d49597d31550f7500961301af92b3bf0b1a84c3944d5f",
+      "writes_preparation_seal": true
+    },
+    "clientflow-1.4.12-seq-1262": {
+      "snapshot_sha256": "197c2f089c275121f11601e120874ba83db8ea3cc46530f9d2d75eb1fc96bd8f",
+      "transaction_sha256": "38cb6ff2ec280f17cb1d49597d31550f7500961301af92b3bf0b1a84c3944d5f",
+      "writes_preparation_seal": true
+    },
+    "clientflow-1.4.13-seq-1263": {
+      "snapshot_sha256": "36e62b2d92f606c3b405a0dfba8b513da67b1e2b24302d6f0e87d86ebc1223aa",
+      "transaction_sha256": "38cb6ff2ec280f17cb1d49597d31550f7500961301af92b3bf0b1a84c3944d5f",
+      "writes_preparation_seal": true
+    },
+    "clientflow-1.4.14-seq-1264": {
+      "snapshot_sha256": "99cda8d5cf40ca5fe9030f296a80f346ecbfccb1755275ec20df02076727612b",
+      "transaction_sha256": "38cb6ff2ec280f17cb1d49597d31550f7500961301af92b3bf0b1a84c3944d5f",
+      "writes_preparation_seal": true
+    },
+    "clientflow-1.4.15-seq-1265": {
+      "snapshot_sha256": "d12e90a7de20868a22143b3e28d94289bd9978edc4fde187aee20a0a016e7bf3",
+      "transaction_sha256": "38cb6ff2ec280f17cb1d49597d31550f7500961301af92b3bf0b1a84c3944d5f",
+      "writes_preparation_seal": true
+    },
+    "clientflow-1.4.16-seq-1266": {
+      "snapshot_sha256": "b37a3a4e5e33a85a38350eac4c2312ea7e2ccf8c1c932ccacc51d158aaba7137",
+      "transaction_sha256": "38cb6ff2ec280f17cb1d49597d31550f7500961301af92b3bf0b1a84c3944d5f",
+      "writes_preparation_seal": true
+    },
+    "clientflow-1.4.17-seq-1267": {
+      "snapshot_sha256": "67aa627ee8acaae1aa1af396a0bef859cf881295b091fbaab69ba068be3a069f",
+      "transaction_sha256": "38cb6ff2ec280f17cb1d49597d31550f7500961301af92b3bf0b1a84c3944d5f",
+      "writes_preparation_seal": true
+    },
+    "clientflow-1.4.18-seq-1268": {
+      "snapshot_sha256": "91d96427d73fed2af89a7eb207eea5b79de073b4025406f9f29546c451baa066",
+      "transaction_sha256": "38cb6ff2ec280f17cb1d49597d31550f7500961301af92b3bf0b1a84c3944d5f",
+      "writes_preparation_seal": true
+    },
+    "clientflow-1.4.19-seq-1269": {
+      "snapshot_sha256": "064276e60c368a7cb84a2ff01a2eece9070c6a20958a598bbd3a365d71908b5a",
+      "transaction_sha256": "38cb6ff2ec280f17cb1d49597d31550f7500961301af92b3bf0b1a84c3944d5f",
+      "writes_preparation_seal": true
+    },
+    "clientflow-1.4.20-seq-1270": {
+      "snapshot_sha256": "c182b88dd98b8ead3e1354a5a4a9a62a66582ea0f72331dcab7349dad6f46dcc",
+      "transaction_sha256": "38cb6ff2ec280f17cb1d49597d31550f7500961301af92b3bf0b1a84c3944d5f",
+      "writes_preparation_seal": true
+    },
+    "clientflow-1.4.21-seq-1271": {
+      "snapshot_sha256": "ef368507e004e59ce2c43661a5ef173c0eed9c535a867be8668e1553870e8566",
+      "transaction_sha256": "38cb6ff2ec280f17cb1d49597d31550f7500961301af92b3bf0b1a84c3944d5f",
+      "writes_preparation_seal": true
+    },
+    "clientflow-1.4.22-seq-1272": {
+      "snapshot_sha256": "5695356e062cc44590ab55ad9897113f657f7d8b4e3a10aea911354ca94c47d9",
+      "transaction_sha256": "38cb6ff2ec280f17cb1d49597d31550f7500961301af92b3bf0b1a84c3944d5f",
+      "writes_preparation_seal": true
+    },
+    "clientflow-1.4.23-seq-1273": {
+      "snapshot_sha256": "dedce077da31b92c778b6edce4e5ff0b80474db409bc415b1417aaea01ea3424",
+      "transaction_sha256": "38cb6ff2ec280f17cb1d49597d31550f7500961301af92b3bf0b1a84c3944d5f",
+      "writes_preparation_seal": true
+    }
+  }
+}

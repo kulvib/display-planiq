@@ -137,7 +137,8 @@ def compile_closed_successor(current, *, catalog, control, candidate, archive_ro
     require(isinstance(dependencies, list) and stable_id in dependencies
             and all(isinstance(item, str) and item in old for item in dependencies),
             "Unknown active artifact dependency")
-    protected = set(dependencies) | {stable_id, active["target_release_id"], rid}
+    from .clientflow_distribution_route import protected_bridges
+    protected = protected_bridges(current) | set(dependencies) | {stable_id, active["target_release_id"], rid}
     require(len(protected) <= 3, "Protected packages exceed server retention")
     def safe_old(item):
         snap = release_record(current, item)["snapshot"]
@@ -251,6 +252,8 @@ def validate_live_fleet_dependencies(current, review, *, database, survey,
     require_closed_managed_binding(current, review["catalog_unchanged"], prior)
     require_closed_managed_binding(draft, review["catalog_unchanged"], review["proposed_control"])
     before, after = set(current["retained_release_ids"]), set(draft["retained_release_ids"])
+    from .clientflow_distribution_route import protected_bridges
+    require(protected_bridges(current) <= before & after, "Required preparation bridge removed")
     require(isinstance(database, Mapping) and database.get("database_snapshot_complete") is True
             and database.get("blockers") == []
             and database.get("stable_release_id") == stable

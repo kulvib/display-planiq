@@ -42,12 +42,10 @@ def test_server_preference_cannot_be_overridden_by_local_order(monkeypatch):
     registry, _, target = pair()
     selected.require_local_source(registry, target)
     retained = release_record(registry, registry["active"]["source_release_id"])
-    for status in ("verified", "unverified"):
+    for status in ("verified", "unverified", "absent"):
         monkeypatch.setattr(inventory, "_server_status", lambda row: status)
         with pytest.raises(prep.PreparationDenied, match="Server"):
             selected.require_local_source(registry, retained)
-    monkeypatch.setattr(inventory, "_server_status", lambda row: "absent")
-    selected.require_local_source(registry, retained)
 
 
 def test_one_confirmation_is_exact_expiring_and_nontransferable():

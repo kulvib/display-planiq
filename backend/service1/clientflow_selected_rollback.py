@@ -52,12 +52,8 @@ def select_pair(registry, *, source_id, target_id, ubuntu_version, installation_
         require_centrally_eligible_release(release_id=snap["target_release_id"],
                                           release_sequence=snap["target_release_sequence"])
     prep.require(installation_source in {"local", "server"}, "Unknown rollback installation source")
-    if installation_source == "server":
-        reviewed = pair_policy.REVIEWED_SERVER_PAIRS
-    else:
-        reviewed = pair_policy.REVIEWED_LOCAL_PAIRS
-    prep.require((src["bundle_sha256"], dst["bundle_sha256"]) in reviewed,
-                 "Selected rollback pair is not reviewed")
+    prep.require(pair_policy.permits(src, dst, installation_source, registry["retained_release_ids"]),
+                 "Selected rollback pair is not reviewed for this inventory")
     reference = {r["snapshot"]["target_release_id"]: r for r in load_reference(registry)["verified"]}
     prep.require(all(reference[snap["target_release_id"]]["snapshot"] == snap for snap in (src, dst)),
                  "Selected rollback archive identity differs")
@@ -66,10 +62,8 @@ def select_pair(registry, *, source_id, target_id, ubuntu_version, installation_
 
 def require_local_source(registry, target):
     """Server is always preferred; corruption is not an implicit fallback."""
-    from .clientflow_rollback_inventory import _server_status
     rid = target["snapshot"]["target_release_id"]
-    status = _server_status(target) if rid in registry["retained_release_ids"] else "not_retained"
-    prep.require(status in {"absent", "not_retained"},
+    prep.require(rid not in registry["retained_release_ids"],
                  "Selected rollback requires Server staging or Server verification")
 
 

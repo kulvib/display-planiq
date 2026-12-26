@@ -568,6 +568,11 @@ test("selected rollback inventory preserves mandatory Server preference and refu
   assert.throws(()=>validateSelectedInventory({...value,versions:[{...row,server_status:"unverified",preferred_source:null,order_available:true}]},3,survey,"1.4.5"));
   assert.throws(()=>validateSelectedInventory(value,3,survey,"1.4.4"));
   assert.equal(sourceLabel({...row,server_status:"not_retained"}),"Lokal");
+  const missing={...row,server_status:"absent",preferred_source:null,order_blockers:["server_not_verified"]};
+  assert.equal(sourceLabel(missing),"Lokal · Serverkopi mangler");
+  validateSelectedInventory({...value,versions:[missing]},3,survey,"1.4.5");
+  assert.throws(()=>validateSelectedInventory({...value,versions:[{...missing,preferred_source:"local"}]},3,survey,"1.4.5"));
+  validateSelectedInventory({...value,versions:[{...row,server_status:"not_retained",preferred_source:"local"}]},3,survey,"1.4.5");
   assert.equal(sourceLabel({...row,local_reported:false}),"Server");
 });
 test("selected rollback order locator is actor scoped, secret free and rejects duplicate submissions",()=>{

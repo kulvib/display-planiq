@@ -488,25 +488,30 @@ def _format_age(seconds: int) -> str:
     return f"{hours} t. siden"
 
 
-def _backend_sync_display(*, service_state: str, now: float | None = None) -> tuple[str, str]:
+def _backend_sync_display(*, service_state: str, client_id: str, now: float | None = None) -> tuple[str, str, bool]:
+    """Only a recent successful round trip for this client confirms contact."""
     if service_state == "failed":
-        return "Fejl", COLOR_RED
+        return "Fejl", COLOR_RED, False
     if service_state != "active":
-        return ("Stop", COLOR_RED) if service_state == "inactive" else ("Ukendt", COLOR_ORANGE)
+        return ("Stop", COLOR_RED, False) if service_state == "inactive" else ("Ukendt", COLOR_ORANGE, False)
 
     sync = _read_json(STATUS_SYNC_PATH)
-    try:
-        updated_at = float(sync.get("updated_at"))
-    except (TypeError, ValueError):
-        return "Afventer sync", COLOR_ORANGE
-    current = time.time() if now is None else float(now)
-    age = max(0, int(current - updated_at))
-    age_text = _format_age(age)
+    current = time.time() if now is None else now
+    updated_at = sync.get("updated_at")
+    if (
+        type(sync.get("schema_version")) is not int or sync["schema_version"] != 1
+        or type(sync.get("client_id")) is not int or sync["client_id"] <= 0
+        or str(sync["client_id"]) != client_id
+        or type(updated_at) not in (int, float) or not 0 < updated_at <= current
+    ):
+        return "Afventer sync", COLOR_ORANGE, False
+    age = current - updated_at
+    age_text = _format_age(int(age))
     if age <= BACKEND_SYNC_WARN_SECONDS:
-        return f"OK · {age_text}", COLOR_GREEN
+        return f"OK · {age_text}", COLOR_GREEN, True
     if age < BACKEND_SYNC_FAILED_SECONDS:
-        return f"Forsinket · {age_text}", COLOR_ORANGE
-    return f"Ingen kontakt · {age_text}", COLOR_RED
+        return f"Forsinket · {age_text}", COLOR_ORANGE, False
+    return f"Ingen kontakt · {age_text}", COLOR_RED, False
 
 
 def _calendar_rows(*, preactivation: bool = False) -> list[tuple[str, str, str, str]]:
@@ -1284,14 +1289,16 @@ class ClientFlowWindow(Gtk.ApplicationWindow):
             self._set("client_id", client_id)
             self._set("name_locality", f"{client_name} / {locality}")
 
-            backend_state = _service_state("clientflow-status-agent.service")
+            backend_sync_value, backend_sync_color, contact_confirmed = _backend_sync_display(
+                service_state=_service_state("clientflow-status-agent.service"), client_id=client_id
+            )
             if activation_transition and client_id not in {"", "-"}:
                 self._set("backend", "Approved / Aktiverer", COLOR_ORANGE)
                 backend_approved = True
             elif PREACTIVATION_MODE and client_id not in {"", "-"}:
                 self._set("backend", "Pending / Venter på godkendelse", COLOR_ORANGE)
                 backend_approved = False
-            elif client_id not in {"", "-"} and backend_state == "active":
+            elif contact_confirmed:
                 self._set("backend", "Approved / Godkendt", COLOR_GREEN)
                 backend_approved = True
             elif client_id not in {"", "-"}:
@@ -1321,9 +1328,6 @@ class ClientFlowWindow(Gtk.ApplicationWindow):
                 ):
                     self._set(key, "Ikke aktiveret", COLOR_GRAY)
             else:
-                backend_sync_value, backend_sync_color = _backend_sync_display(
-                    service_state=_service_state("clientflow-status-agent.service")
-                )
                 self._set("backend_sync", backend_sync_value, backend_sync_color)
                 for key, unit in (
                     ("calendar_service", "clientflow-calendar.service"),

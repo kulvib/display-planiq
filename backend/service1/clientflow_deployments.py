@@ -182,6 +182,7 @@ def create_authorized_deployment(
     managed_expected_source_version: str | None = None,
     managed_expected_organization_id: int | None = None,
     machine_context: dict | None = None,
+    queue_offline: bool = False,
 ) -> ClientFlowDeployment:
     # Keep historical paths unchanged; a managed target must have its
     # own reviewed authority and exact durable source/target binding.
@@ -199,7 +200,8 @@ def create_authorized_deployment(
         }, client_id=client_id, requested_by_user_id=requested_by_user_id,
             allow_downgrade=allow_downgrade, authority=managed_authority,
             expected_source_version=managed_expected_source_version,
-            expected_organization_id=managed_expected_organization_id, machine_context=machine_context)
+            expected_organization_id=managed_expected_organization_id, machine_context=machine_context,
+            **({"queue_offline": True} if queue_offline is True else {}))
     except (ValueError, RuntimeError) as exc:
         raise ClientFlowDeploymentConflict(str(exc)) from exc
     if active_deployment(session, client_id=client_id, for_update=True) is not None:

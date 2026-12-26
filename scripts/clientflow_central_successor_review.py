@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -170,7 +171,12 @@ def api_write(path, data):
                              f"repos/{continuation.REPO}/{path}", "--input", "-"],
                             input=json.dumps(data), text=True, capture_output=True,
                             timeout=90, cwd=ROOT, check=False)
-    require(result.returncode == 0, "GitHub proposal write failed")
+    if result.returncode != 0:
+        # Only a bounded HTTP status may leave gh stderr; never its body.
+        statuses = set(re.findall(r"\(HTTP ([1-5][0-9]{2})\)", result.stderr or ""))
+        status = next(iter(statuses)) if len(statuses) == 1 else "unknown"
+        print("CENTRAL_REVIEW_GITHUB_HTTP_STATUS=" + status, flush=True)
+        raise ValueError("GitHub proposal write failed")
     return json.loads(result.stdout)
 
 
@@ -209,37 +215,97 @@ def validate_proposal_tree(changes, plan, head):
             continuation.command("git", "worktree", "remove", "--force", str(tree))
 
 
+def proposal_stage(stage):
+    print("CENTRAL_REVIEW_STAGE=" + stage, flush=True)
+
+
+def validate_existing_proposal(ref, branch, head, proposed_tree):
+    require(ref.get("ref") == "refs/heads/" + branch
+            and ref.get("object", {}).get("type") == "commit",
+            "Existing proposal is not an exact commit ref")
+    sha = ref.get("object", {}).get("sha")
+    require(isinstance(sha, str) and continuation.SHA.fullmatch(sha),
+            "Existing proposal commit is invalid")
+    commit = continuation.api("git/commits/" + sha)
+    require(commit.get("sha") == sha
+            and commit.get("tree", {}).get("sha") == proposed_tree
+            and [parent.get("sha") for parent in commit.get("parents", [])] == [head],
+            "Existing proposal is not the exact reviewed immutable tree")
+    return sha
+
+
+def find_existing_pr(branch, proposed_commit, head):
+    owner = continuation.REPO.split("/")[0]
+    query = urlencode({"state": "all", "head": owner + ":" + branch,
+                       "base": "main", "per_page": 100})
+    rows = continuation.api("pulls?" + query)
+    require(isinstance(rows, list) and len(rows) <= 1,
+            "Ambiguous proposal PR inventory")
+    if not rows:
+        return None
+    pr = rows[0]
+    require(pr.get("state") == "open" and pr.get("merged_at") is None
+            and pr.get("head", {}).get("ref") == branch
+            and pr.get("head", {}).get("sha") == proposed_commit
+            and (pr.get("head", {}).get("repo") or {}).get("full_name") == continuation.REPO
+            and pr.get("base", {}).get("ref") == "main"
+            and pr.get("base", {}).get("sha") == head
+            and (pr.get("base", {}).get("repo") or {}).get("full_name") == continuation.REPO
+            and type(pr.get("number")) is int and pr["number"] > 0,
+            "Existing PR is not the exact open reviewed proposal")
+    return pr
+
+
 def publish(evidence, plan, head):
+    proposal_stage("proposal_compile")
     changes = proposal_files(evidence, plan)
     validate_proposal_tree(changes, plan, head)
     sequence = plan["incoming"]["target_release_sequence"]
     branch = f"clientflow/reviewed-successor-{sequence}"
-    # A single immutable proposal branch per successor. Never overwrite,
-    # force-push, merge, delete or retry an ambiguous prior proposal.
+    # Reuse only an exact parent/tree match after full fresh evidence
+    # revalidation. Never overwrite, force-push, merge or delete.
+    proposal_stage("proposal_ref_lookup")
     refs = continuation.api(f"git/matching-refs/heads/{branch}")
     require(isinstance(refs, list), "Unexpected branch inventory")
     existing = [row for row in refs if row.get("ref") == "refs/heads/" + branch]
-    require(not existing, "Successor proposal branch exists; review it before retry")
+    require(len(existing) <= 1, "Ambiguous successor proposal ref")
     commit = continuation.api("git/commits/" + head)
     tree = commit.get("tree", {}).get("sha")
     require(commit.get("sha") == head and isinstance(tree, str)
             and continuation.SHA.fullmatch(tree), "Exact base tree unavailable")
     require(continuation.main_head() == head, "Main advanced before proposal")
+    proposal_stage("proposal_tree")
     proposed_tree = api_write("git/trees", {"base_tree": tree, "tree": [
         {"path": path, "mode": "100644", "type": "blob", "content": raw.decode("utf-8")}
         for path, raw in sorted(changes.items())]})["sha"]
     require(continuation.SHA.fullmatch(proposed_tree), "Invalid proposed tree")
-    proposed_commit = api_write("git/commits", {"message": f"Review closed ClientFlow successor {sequence}",
-        "tree": proposed_tree, "parents": [head]})["sha"]
-    require(continuation.SHA.fullmatch(proposed_commit), "Invalid proposed commit")
-    require(continuation.main_head() == head, "Main advanced before branch creation")
-    created = api_write("git/refs", {"ref": "refs/heads/" + branch, "sha": proposed_commit})
-    require(created.get("ref") == "refs/heads/" + branch
-            and created.get("object", {}).get("sha") == proposed_commit, "Proposal ref differs")
+    if existing:
+        proposal_stage("proposal_existing_ref")
+        proposed_commit = validate_existing_proposal(existing[0], branch, head, proposed_tree)
+    else:
+        proposal_stage("proposal_commit")
+        proposed_commit = api_write("git/commits", {"message": f"Review closed ClientFlow successor {sequence}",
+            "tree": proposed_tree, "parents": [head]})["sha"]
+        require(continuation.SHA.fullmatch(proposed_commit), "Invalid proposed commit")
+        require(continuation.main_head() == head, "Main advanced before branch creation")
+        proposal_stage("proposal_ref_create")
+        created = api_write("git/refs", {"ref": "refs/heads/" + branch, "sha": proposed_commit})
+        require(created.get("ref") == "refs/heads/" + branch
+                and created.get("object", {}).get("sha") == proposed_commit, "Proposal ref differs")
     require(continuation.main_head() == head, "Main advanced before PR creation")
-    pr = api_write("pulls", {"title": f"Review closed ClientFlow successor {sequence}",
-        "head": branch, "base": "main", "body": "Generated from exact canonical archive evidence and fresh OIDC-authenticated Render observation. Closed registry only; no deployment or promotion authority. Require applicable green CI and human review before merge. No automatic merge.",
-        "draft": False})
+    proposal_stage("proposal_ref_revalidate")
+    current = continuation.api("git/ref/heads/" + branch)
+    require(validate_existing_proposal(current, branch, head, proposed_tree) == proposed_commit,
+            "Proposal ref changed before PR creation")
+    proposal_stage("proposal_pr_lookup")
+    pr = find_existing_pr(branch, proposed_commit, head)
+    if pr is None:
+        require(continuation.main_head() == head, "Main advanced before PR creation")
+        proposal_stage("proposal_pr_create")
+        pr = api_write("pulls", {"title": f"Review closed ClientFlow successor {sequence}",
+            "head": branch, "base": "main", "body": "Generated from exact canonical archive evidence and fresh OIDC-authenticated Render observation. Closed registry only; no deployment or promotion authority. Require applicable green CI and human review before merge. No automatic merge.",
+            "draft": False})
+    proposal_stage("proposal_pr_binding")
     require(pr.get("head", {}).get("sha") == proposed_commit
             and pr.get("base", {}).get("sha") == head and type(pr.get("number")) is int,
             "Created PR binding differs")

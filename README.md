@@ -1,5 +1,7 @@
 # PlanIQ Display
 
+See [I670 · Distribution qualification](docs/CLIENTFLOW_I670_DISTRIBUTION.md) for the post-promotion review, disposable lab and remaining release gates.
+
 Canonical source repository for **PlanIQ Display**, a general-purpose platform for digital screen management, and its ClientFlow client runtime.
 
 The repository is under active construction and review. The goal of the v2 baseline is to represent the currently validated architecture directly, without historical installer overlays or legacy control-plane paths.

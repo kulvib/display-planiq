@@ -182,7 +182,8 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
     request.current = controller;
     const body = {target_release_id:targetId, expected_bundle_sha256:intent.authority.bundle_sha256,
       expected_revision:intent.authority.revision, organization_scope:intent.scope, targets, confirmed:true, password,
-      ...(requestId ? {request_id:requestId} : {})};
+      ...(requestId ? {request_id:requestId} : {}),
+      ...(managed && requestId && intent.authority.offline_queue_hours === 24 ? {queue_offline:true} : {})};
     setPassword("");setBusy(true);setOperation("submit");setError("");
     try {
       const {data} = await client.post(orderPath, body, {signal:controller.signal});
@@ -299,6 +300,7 @@ export default function ClientFlowStandardOrderPanel({status, onAuthorized, mana
         <DialogTitle>Bekræft ClientFlow-opdatering</DialogTitle>
         <DialogContent>
           <Alert severity="warning" sx={{mb:2}}>Kioskbrowseren kan blive lukket, og klienterne genstarter under opdateringen.</Alert>
+          {managed && intent?.authority.offline_queue_hours === 24 && <Typography variant="body2" sx={{mb:1}}>Offlineklienter venter i kø i op til 24 timer. Ved genforbindelse kontrolleres version og organisation igen, før opdateringen kan starte.</Typography>}
           <Typography fontWeight={750}>{intent?.targets.length || 0} klienter → {targetVersion}</Typography>
           <Typography sx={{mb:2}} color="text.secondary">{intent?.names.join(", ")}</Typography>
           {busy && <Alert severity="info" role="status" aria-live="polite" sx={{mb:2}}><Stack spacing={1}>

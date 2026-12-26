@@ -614,10 +614,13 @@ def require_success_evidence(session, latest, policy):
             "Målrelease mangler signeret resultatbevis")
 
 
-def require_client(session, client_id, policy, *, lock=True):
+def require_client(session, client_id, policy, *, lock=True, queue_offline=False):
     from .clientflow_deployments import active_deployment, unacknowledged_recovery_failure
     from .clientflow_retention_reservation import require_no_pending
     require_no_pending(session, client_id=client_id)
+    if policy.enabled:
+        from .clientflow_distribution_seals import require_supported_preparation
+        require_supported_preparation(policy)
     require_transition_security(policy)
     client = session.get(Client, client_id)
     require(client is not None, "Klient findes ikke")
@@ -626,8 +629,15 @@ def require_client(session, client_id, policy, *, lock=True):
     require(client.ubuntu_version in policy.release["ubuntu_compatibility"]["certified_versions"],
             "Klienten mangler certificeret Ubuntu-version")
     presence = load_client_presence(session, client).status
-    require(presence.is_online and presence.agent_version == policy.source["target_version"],
-            "Frisk kompatibel Status-version mangler")
+    if queue_offline is True and presence.is_online is False:
+        # Only a durable waiting order. The authenticated slot claim below
+        # still needs a fresh matching online Status agent and valid source.
+        require(lock is True and policy.enabled is True and presence.agent_version in
+                (None, policy.source["target_version"]), "Modstridende offlineversion")
+        registered_runtime_record(client, policy.source["target_version"], expected=policy.source)
+    else:
+        require(presence.is_online and presence.agent_version == policy.source["target_version"],
+                "Frisk kompatibel Status-version mangler")
     credentials = session.exec(select(ClientFlowUpdateCredential.id).where(
         ClientFlowUpdateCredential.client_id == client_id,
         ClientFlowUpdateCredential.revoked_at.is_(None)).limit(2)).all()
@@ -646,7 +656,11 @@ def authorization_payload(policy):
 
 
 def authorize_creation(session, *, snapshot, client_id, requested_by_user_id, allow_downgrade, authority,
-                       expected_source_version=None, expected_organization_id=None, machine_context=None):
+                       expected_source_version=None, expected_organization_id=None, machine_context=None,
+                       queue_offline=False):
+    require(queue_offline is False or (queue_offline is True and authority == MANAGED_AUTHORITY
+            and machine_context is None and type(requested_by_user_id) is int and requested_by_user_id > 0),
+            "Kun en almindelig, godkendt bestilling kan vente offline")
     from . import clientflow_machine_install as machine
     if authority == machine.AUTHORITY:
         return machine.require_creation(session, snapshot=snapshot, client_id=client_id,
@@ -679,7 +693,10 @@ def authorize_creation(session, *, snapshot, client_id, requested_by_user_id, al
     lock_system_client(session, client_id)
     require_control(session, policy, lock=True)
     policy = policy_for_source(expected_source_version, policy)
-    client = require_client(session, client_id, policy)
+    if queue_offline:
+        client = require_client(session, client_id, policy, queue_offline=True)
+    else:
+        client = require_client(session, client_id, policy)
     require((expected_organization_id is None or (type(expected_organization_id) is int and expected_organization_id > 0))
             and client.organization_id == expected_organization_id, "Bestillingens organisation er ændret")
     result = authorization_payload(policy)
@@ -839,6 +856,18 @@ def admit_queued_deployment(session, deployment, credential_id):
     require(deployment.state == "authorized", "Manglende købevis for aktiv deployment")
     client = session.get(Client, deployment.client_id)
     require_scope_binding(session, deployment, client)
+    # A previously admitted deployment follows the recovery path above.
+    # Only an unclaimed, human-authorized request can expire on reconnect.
+    from .clientflow_distribution_fleet import order_window
+    from .clientflow_deployments import utcnow
+    if not order_window(session, deployment, now=utcnow()):
+        return False
+    from .clientflow_distribution_seals import require_supported_preparation
+    require_supported_preparation(policy)
+    from .clientflow_retention_reservation import require_no_pending
+    require_no_pending(session, client_id=deployment.client_id)
+    if active_system_command(session, deployment.client_id) is not None:
+        return False
     presence = load_client_presence(session, client).status
     if (not presence.is_online or presence.agent_version != policy.source["target_version"]
             or client.ubuntu_version not in policy.release["ubuntu_compatibility"]["certified_versions"]):

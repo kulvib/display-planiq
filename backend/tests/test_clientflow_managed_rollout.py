@@ -389,6 +389,8 @@ def test_managed_order_receipt_binding_and_durable_read(creation_session):
                   "expected_organization_id": None}], organization_scope={"kind": "all"},
         confirmed=True, password="synthetic-test-password", request_id=request_id)
     identity = _managed_order_digest(body)
+    assert identity != _managed_order_digest(body.model_copy(update={"queue_offline": True}))
+    assert identity == _managed_order_digest(body.model_copy(update={"queue_offline": False}))
     assert identity == _managed_order_digest(body.model_copy(update={"password": "other"}))
     assert identity != _managed_order_digest(body.model_copy(update={"expected_revision": 999}))
     assert _managed_order_receipt(creation_session, request_id, 1) is None
@@ -1218,3 +1220,35 @@ def test_machine_reinstall_requires_both_authority_fields_in_persisted_order(cre
     assert managed.has_slot(creation_session,row)
     assert machine.bound_order(creation_session,row) == binding
     assert reinstall.order_binding(creation_session,row) == exact
+
+
+def test_unclaimed_order_expiry_persists_one_cancellation(creation_session):
+    from uuid import uuid4
+    from service1.clientflow_deployments import utcnow
+    from service1.clientflow_distribution_fleet import order_window, QUEUE_WINDOW
+
+    now = utcnow()
+    session = creation_session
+    identifier = str(uuid4())
+    row = ClientFlowDeployment(id=identifier, client_id=7, **managed.current_policy().target,
+        requested_by_user_id=1, state="authorized", requested_at=now, state_updated_at=now)
+    session.add(row)
+    session.commit()
+    assert order_window(session, row, now=now)
+    assert not order_window(session, row, now=now+QUEUE_WINDOW)
+    session.commit()
+    session.expire_all()
+    assert session.get(ClientFlowDeployment, identifier).state == "cancelled"
+    with pytest.raises(ValueError):
+        order_window(session, row, now=now+QUEUE_WINDOW)
+    assert len(managed._events(session, identifier, "cancelled")) == 1
+
+
+def test_offline_order_rejects_nonhuman_or_nonmanaged_authority():
+    policy = managed.current_policy()
+    args = dict(snapshot=policy.target, client_id=7, requested_by_user_id=1, allow_downgrade=False,
+                authority=managed.MANAGED_AUTHORITY, queue_offline=True)
+    for change in (dict(requested_by_user_id=None), dict(requested_by_user_id=True),
+                   dict(machine_context={}), dict(authority=None), dict(queue_offline=1)):
+        with pytest.raises(managed.ManagedRolloutDenied):
+            managed.authorize_creation(None, **{**args, **change})

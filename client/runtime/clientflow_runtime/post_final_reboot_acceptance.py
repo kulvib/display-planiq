@@ -19,6 +19,7 @@ import stat
 import subprocess
 from urllib.parse import parse_qsl, urlsplit
 
+from . import chrome_profile_storage
 from .kiosk_consent import CONSENT_SELECTORS
 from .atomic import atomic_write_json
 from .config import DomainCredential
@@ -38,7 +39,7 @@ PROC_ROOT = Path("/proc")
 # Check the kernel's /proc/<pid>/exe target; argv[0] is not proof of identity.
 CANONICAL_CHROME_LAUNCHER = Path("/usr/bin/google-chrome-stable")
 CANONICAL_CHROME_EXECUTABLE = Path("/opt/google/chrome/chrome")
-CANONICAL_CHROME_PROFILE = Path("/var/lib/clientflow/display-runtime/browser-profile")
+CHROME_STATE = Path("/var/lib/clientflow/display-runtime")
 RUN_USER_ROOT = Path("/run/user")
 RUNUSER = Path("/usr/sbin/runuser")
 GDBUS = Path("/usr/bin/gdbus")
@@ -236,10 +237,21 @@ def _verify_chrome_process(browser_pid: int) -> None:
             f"{CANONICAL_CHROME_LAUNCHER} ",
         )):
             arguments = arguments[0].split()
+    # Match the runtime's version fence. Accepting either path unconditionally
+    # would allow a stale browser after an upgrade or rollback to pass.
+    try:
+        version = chrome_profile_storage.locked_installed_version(Path("/opt/clientflow/active"))
+        profile, _xdg = chrome_profile_storage.storage_paths(
+            CHROME_STATE, version,
+            legacy_profile=CHROME_STATE / "browser-profile",
+            legacy_xdg=CHROME_STATE / "chrome-xdg",
+        )
+    except RuntimeError as exc:
+        raise PostFinalRebootAcceptanceError("Chrome-version matcher ikke den aktive release") from exc
     required_arguments = {
         "--ozone-platform=wayland",
         "--start-fullscreen",
-        f"--user-data-dir={CANONICAL_CHROME_PROFILE}",
+        f"--user-data-dir={profile}",
         "--remote-debugging-address=127.0.0.1",
         "--remote-debugging-port=9222",
         "about:blank",
@@ -251,6 +263,8 @@ def _verify_chrome_process(browser_pid: int) -> None:
         or len(process_uids) != 4
         or any(uid != kiosk_uid for uid in process_uids)
         or not required_arguments.issubset(arguments)
+        or [a for a in arguments if a == "--user-data-dir" or a.startswith("--user-data-dir=")]
+        != [f"--user-data-dir={profile}"]
         or any(argument.startswith("--type=") for argument in arguments)
     ):
         raise PostFinalRebootAcceptanceError("Kørende browser matcher ikke canonical Chrome kiosk-runtime")

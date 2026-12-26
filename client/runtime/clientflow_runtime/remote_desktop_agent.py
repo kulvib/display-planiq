@@ -399,10 +399,12 @@ class RemoteDesktopAgent:
     async def _capture_lifecycle_call(self, action: str) -> None:
         try:
             await asyncio.to_thread(call, CAPTURE_SOCKET, {"action": action}, timeout=5)
-        except RpcError as exc:
+        except (RpcError, OSError) as exc:
+            # The socket can disappear during service recovery. Cleanup must
+            # never abort the authenticated channel's bounded retry loop.
             self.logger.warning(
                 "capture_lifecycle_failed",
-                extra={"event": action, "error": str(exc)[:300]},
+                extra={"event": action, "error": type(exc).__name__},
             )
 
     async def _stop_capture_if_idle(self) -> None:
@@ -1147,6 +1149,10 @@ class RemoteDesktopAgent:
                     self.logger.exception("remote_desktop_https_relay_failed", extra={"event": channel})
             finally:
                 if channel == "control":
+                    # A token outage before the handshake cannot have started
+                    # capture. Avoid activating the socket and platform service
+                    # on every retry. Always clean up existing sessions.
+                    had_capture = bool(self.control_ws is not None or self.control_sessions or self.stream_tasks)
                     self.control_ws = None
                     await self._stop_functional_rdp()
                     await self._stop_all_managed_rdp()
@@ -1172,7 +1178,8 @@ class RemoteDesktopAgent:
                         await asyncio.gather(completion, return_exceptions=True)
                         self.shout_completion_task = None
                     self.input_demand.set()
-                    await self._close_mutter_if_idle()
+                    if had_capture:
+                        await self._close_mutter_if_idle()
                 elif channel == "input":
                     self.input_ws = None
                     await self._release_input_sessions()

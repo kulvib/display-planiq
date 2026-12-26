@@ -44,7 +44,7 @@ from service1.clientflow_update_models import (
 )
 from service1.enrollment_models import ClientEnrollmentReceipt, ClientSystemEncryptionKey
 from service1.livestream_v2_models import LivestreamV2Credential
-from service1.models import Client, EnrollmentToken
+from service1.models import AuditLog, Client, EnrollmentToken, utcnow as db_now
 from service1.remote_desktop_v2_models import RemoteDesktopClient, RemoteDesktopCredential
 from service1.terminal_v2_models import TerminalClient, TerminalCredential
 from service1.routers import client_auth_compat
@@ -298,6 +298,7 @@ def claimed_operational_http(monkeypatch, tmp_path):
     SQLModel.metadata.create_all(
         engine,
         tables=[
+            AuditLog.__table__,
             Client.__table__,
             EnrollmentToken.__table__,
             ClientEnrollmentReceipt.__table__,
@@ -319,14 +320,12 @@ def claimed_operational_http(monkeypatch, tmp_path):
     )
 
     monkeypatch.setattr(enrollment_router, "fresh_install_release_snapshot", lambda: dict(TEST_RELEASE_SNAPSHOT))
-    monkeypatch.setattr(enrollment_router, "add_audit_log", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(client_auth_compat, "engine", engine)
     monkeypatch.setattr(clientflow_update, "add_audit_log", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(shared_domain_router, "engine", engine)
     monkeypatch.setattr(terminal_auth, "engine", engine)
     monkeypatch.setattr(remote_desktop_auth, "engine", engine)
     monkeypatch.setattr(clients, "current_and_next_seasons", lambda: [])
-    monkeypatch.setattr(clients, "add_audit_log", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(clients, "_prepare_full_client_read", lambda _session, client: client)
 
     def session_override():
@@ -528,6 +527,33 @@ def test_fresh_authorization_claim_resume_approval_and_runtime_roundtrip(claimed
         json={"kiosk_url": kiosk_url},
     )
     assert approved.status_code == 200, approved.text
+
+    from service1.clientflow_fresh_qualification import _epoch, review
+    with Session(engine, autoflush=False) as session:
+        def identity():
+            return _epoch(session, client_id, TEST_RELEASE_SNAPSHOT, now=db_now())
+
+        epoch = identity()
+        assert len(epoch) == 64 and identity() == epoch
+        # The real registry must reject this fictional test release.
+        with pytest.raises(ValueError):
+            review(session, client_id, now=db_now())
+        audit = session.exec(select(AuditLog).where(AuditLog.action == "client_enrolled")).one()
+        for delta in (dict(install_id=str(uuid.uuid4())), dict(fresh_install_bundle_size=True),
+                      dict(fresh_install_source_commit="d" * 40), dict(credential_domains=[]),
+                      dict(update_auth_key_id="unknown")):
+            before = audit.details
+            audit.details = {**before, **delta}
+            with pytest.raises(ValueError):
+                identity()
+            audit.details = before
+        domain = session.get(ClientDomainCredential, credential_ids["status"])
+        domain.revoked_at = db_now()
+        session.flush()
+        with pytest.raises(ValueError):
+            identity()
+        session.rollback()
+        assert identity() == epoch
 
     tokens: dict[str, str] = {}
     for domain in DOMAIN_NAMES:
@@ -915,6 +941,10 @@ def test_two_fresh_installations_have_disjoint_identities_and_cross_client_auth_
     approved_b = http.post(f"/api/clients/{client_b}/approve")
     assert approved_a.status_code == 200, approved_a.text
     assert approved_b.status_code == 200, approved_b.text
+    from service1.clientflow_fresh_qualification import _epoch
+    with Session(engine, autoflush=False) as session:
+        assert len({_epoch(session, cid, TEST_RELEASE_SNAPSHOT, now=db_now())
+                    for cid in (client_a, client_b)}) == 2
 
     secrets_a = {
         domain: derive_domain_secret(

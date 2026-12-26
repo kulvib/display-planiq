@@ -1,5 +1,7 @@
 # ClientFlow release runbook — current operational workflow
 
+See [I670 · Distribution qualification](CLIENTFLOW_I670_DISTRIBUTION.md) for the post-promotion review, disposable lab and remaining release gates. The [preparation audit](CLIENTFLOW_I670_DISTRIBUTION.md#i671--preparation-evidence-at-the-reboot-boundary) identifies missing original runtime receipts on 1250–1252 and 1254 when targeting 1273. All 22 supported sources remain required.
+
 See [I669 · Isolated compatibility and closed promotion](CLIENTFLOW_I669_CLOSED_PROMOTION.md) for the 1273 evidence, new archive protocol, separate operator decisions and restart procedure.
 
 See [I668 · Formal release review](CLIENTFLOW_I668_FORMAL_REVIEW.md) for the 1273 technical decision, approved archive replay and remaining distribution requirements.
@@ -3415,3 +3417,14 @@ Require fresh physical evidence on 1273 for all 32 ordinary checks and
 the calendar cycle. Recheck coordinated media denials and Control Room
 receipts on the installed client. No archive result counts as physical
 rollback, successful installation or live browser qualification.
+
+### I682 — Recovering a closed successor proposal
+
+Keep automatic event delivery and the reserve checks at minutes 17 and 47
+of each hour. Retain the five-minute grace period and manual reconciliation.
+After an interruption, repeat the normal review with fresh evidence.
+The publisher can resume the same proposal only for the exact parent and
+regenerated tree. It rechecks the proposal ref and accepts at most one
+matching open PR for this repository and current main. A changed parent,
+tree, branch or ambiguous/closed PR stops publication. Inspect the reported
+stage before retrying. Never reset a proposal ref to make a review pass.

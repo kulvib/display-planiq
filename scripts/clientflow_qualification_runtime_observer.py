@@ -124,7 +124,7 @@ def summarize(report, *, runtime_commit, release):
 
 
 
-def observe_runtime():
+def observe_runtime(*, distribution=False, fresh_client=None):
     from sqlalchemy import text
     from sqlmodel import Session, select
     from service1.db import engine, IS_PRODUCTION
@@ -142,6 +142,16 @@ def observe_runtime():
     if (ROOT != Path("/opt/display") or not IS_PRODUCTION or engine.dialect.name != "postgresql"
             or not Path("/run/display-postgres").is_dir() or not re.fullmatch(r"[a-f0-9]{40}", deployed)):
         raise ValueError("Unexpected qualification runtime")
+    if fresh_client is not None:
+        from service1.clientflow_fresh_qualification import review
+        with engine.begin() as conn:
+            conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+            conn.execute(text("SET LOCAL statement_timeout = '10s'"))
+            conn.execute(text("SET LOCAL lock_timeout = '2s'"))
+            if distribution or conn.execute(text("SHOW transaction_read_only")).scalar_one() != "on":
+                raise ValueError("Separate read-only enrollment review required")
+            with Session(bind=conn, autoflush=False) as session:
+                return dict(review(session, fresh_client, now=datetime.now(timezone.utc)), runtime_commit=deployed)
     registry = managed.load_registry()
     from service1.clientflow_fleet_review_chain import reviewed_chain, is_chain_extension
     from service1.clientflow_closed_correction_transaction import filesystem_plan
@@ -198,10 +208,10 @@ def observe_runtime():
                             scope = {"mode": "reviewed_release_exercise", "approved_fleet_count": len(clients)}
                             clients = exercise.qualification_clients(session, policy, clients)
                     observed_at = datetime.now(timezone.utc)
-                    reports = [summarize(report, runtime_commit=deployed, release=policy.target)
-                        for report in observe_fleet_qualification(session, clients,
-                            expected_runtime_commit=deployed, store_verified=True,
-                            now=observed_at, source_ci=ci)]
+                    rows, database, read_release_admin = observe_fleet_qualification(
+                        session, clients, expected_runtime_commit=deployed, store_verified=True,
+                        now=observed_at, source_ci=ci, include_snapshot=True)
+                    reports = [summarize(row, runtime_commit=deployed, release=policy.target) for row in rows]
                     from service1.clientflow_operator_order_receipts import observe_historical_coverage
                     browser_readiness = observe_historical_coverage(session, clients, now=observed_at)
                     from service1.clientflow_machine_browser_read_receipt import observe as observe_isolated_read
@@ -216,9 +226,16 @@ def observe_runtime():
                             isolated_reads["verified" if result is not None else "not_observed"] += 1
                     # A single-client diagnostic remains optional; fleet-wide
                     # authenticated cycle results are included in the aggregate checks.
+                    audit = {"database": database}
                     rollback = (observe_rollback(session, next(iter(clients)), policy, registry,
-                        verified_store=verified, now=observed_at)
+                        verified_store=verified, now=observed_at, audit=audit)
                         if len(clients) == 1 else None)
+                    if distribution:
+                        from service1.clientflow_distribution import after_promotion, distribution_report
+                        if not clients or read_release_admin is None:
+                            raise ValueError("Missing monitored client")
+                        coverage = after_promotion(session, policy, registry, exercise=clients,
+                            audit=audit, rollback=rollback, projection=read_release_admin(), now=observed_at)
         original, current = os.fstat(fd), root.stat(follow_symlinks=False)
         if (original.st_dev, original.st_ino) != (current.st_dev, current.st_ino):
             raise ValueError("Store changed")
@@ -258,16 +275,27 @@ def observe_runtime():
         report["blockers"] = sorted(blockers)
         report["all_required_checks_passed"] = bool(reports) and not blockers
         report["qualification_counts"] = aggregate_counts(report)
+        if distribution:
+            return distribution_report(report, coverage, deployed)
         return report
     finally:
         os.close(fd)
 
 
 def main():
-    if sys.argv[1:] != ["--observe-runtime"]:
+    fresh = (len(sys.argv) == 3 and sys.argv[1] == "--fresh-review"
+             and re.fullmatch(r"[1-9][0-9]{0,8}", sys.argv[2]))
+    if not fresh and sys.argv[1:] not in (["--observe-runtime"], ["--distribution-review"]):
         return 2
     try:
-        print(json.dumps(observe_runtime(), sort_keys=True))
+        if fresh:
+            print(json.dumps(observe_runtime(fresh_client=int(sys.argv[2])), sort_keys=True))
+            return 3  # identity alone cannot satisfy qualification
+        review = sys.argv[1:] == ["--distribution-review"]
+        result = observe_runtime(distribution=True) if review else observe_runtime()
+        print(json.dumps(result, sort_keys=True))
+        if review and result["blockers"]:
+            return 3
         return 0
     except Exception as exc:
         print("MACHINE_QUALIFICATION_OBSERVATION=WAIT:" + type(exc).__name__, file=sys.stderr)

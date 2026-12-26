@@ -39,6 +39,45 @@ def _identity(path, owner):
     return [meta.st_dev, meta.st_ino]
 
 
+def _move_directory(layout, source, destination, expected, owner):
+    """Move a verified inactive directory, preserving the sealed production path.
+
+    Linux requires write permission on the moved directory to update '..'
+    across parents. Unprivileged private layouts lack the host controller's
+    DAC capability. Only the directory inode (never its contents) may need
+    owner write for that move. Keep it open until it is sealed again.
+    """
+    active = txn._read_active_release_id(layout)
+    require(expected is not None and _identity(source, owner) == expected
+            and not os.path.lexists(destination) and active is not None
+            and layout.releases / active not in (source, destination)
+            and source.is_relative_to(layout.install_root)
+            and destination.is_relative_to(layout.install_root)
+            and source.resolve(strict=True) == source
+            and destination.parent.resolve(strict=True) == destination.parent,
+            "Unexpected Server move identity")
+    if layout.root == Path("/") or owner == 0:
+        os.replace(source, destination)
+        return
+    require(owner == os.geteuid(), "Unexpected non-host Server owner")
+    fd = os.open(source, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        require([info.st_dev, info.st_ino] == expected and info.st_uid == owner
+                and stat.S_IMODE(info.st_mode) in (0o555, 0o755),
+                "Server directory changed before move")
+        try:
+            os.fchmod(fd, 0o755)
+            require(_identity(source, owner) == expected, "Server directory replaced")
+            os.replace(source, destination)
+        finally:
+            os.fchmod(fd, 0o555)
+            os.fsync(fd)
+        require(_identity(destination, owner) == expected, "Server directory changed after move")
+    finally:
+        os.close(fd)
+
+
 def _snapshot(rid, record):
     return {"target_release_id": rid, "target_version": record["version"],
         "target_release_sequence": record["release_sequence"],
@@ -145,19 +184,23 @@ def _finish_publication(layout, data, owner, checkpoint):
             if old_id is not None and observed == old_id:
                 require(_identity(parked, owner) is None, "Server rollback parking occupied")
                 _tree(final, owner=owner, device=device)
-                os.replace(final, parked)
+                _move_directory(layout, final, parked, old_id, owner)
                 fsync_directory(layout.releases)
                 fsync_directory(work)
                 checkpoint("server_old_parked")
             require(_identity(final, owner) is None
                     and _identity(parked, owner) == old_id,
                     "Server rollback target or parked inode differs")
-            os.replace(candidate, final)
+            _move_directory(layout, candidate, final, new_id, owner)
             fsync_directory(work)
             fsync_directory(layout.releases)
             checkpoint("server_candidate_published")
         require(_identity(final, owner) == new_id and _identity(candidate, owner) is None
                 and _identity(parked, owner) == old_id, "Server rollback publication differs")
+        # Recover an interrupted non-host rename before committing its receipt.
+        if layout.root != Path("/") and owner != 0 and stat.S_IMODE(final.lstat().st_mode) == 0o755:
+            txn._seal_published_release(final)
+        require(stat.S_IMODE(final.lstat().st_mode) == 0o555, "Unsealed Server publication")
         _verify_candidate(final, intent["record"], doc, owner, device)
         updated = _after(state, intent, operation)
         require(_digest(updated) == intent["after_sha256"], "Server rollback journal state differs")
@@ -166,6 +209,7 @@ def _finish_publication(layout, data, owner, checkpoint):
     else:
         require(_identity(final, owner) == new_id and _identity(candidate, owner) is None,
                 "Committed Server rollback candidate differs")
+        require(stat.S_IMODE(final.lstat().st_mode) == 0o555, "Committed Server publication unsealed")
         _verify_candidate(final, intent["record"], doc, owner, device)
     state = txn.load_state(layout)
     verify_published(state, operation)
@@ -239,7 +283,7 @@ def prepare(transport, config, *, layout, operation=None, checkpoint=lambda _:No
                 require(work.lstat().st_dev == device, "Server rollback workspace crosses filesystem")
                 with prepare_server_candidate(transport, operation, private_workspace=work) as (candidate, record):
                     _verify_candidate(candidate, record, doc, owner, device)
-                    os.replace(candidate, work/"candidate")
+                    _move_directory(layout, candidate, work/"candidate", _identity(candidate, owner), owner)
                     fsync_directory(candidate.parent)
                     fsync_directory(work)
                 rid = doc["target"]["target_release_id"]

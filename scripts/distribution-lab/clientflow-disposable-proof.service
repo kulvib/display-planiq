@@ -1,0 +1,22 @@
+[Unit]
+Description=ClientFlow isolated upgrade and reboot evidence
+ConditionVirtualization=kvm
+ConditionPathExists=/etc/clientflow-disposable-lab
+After=clientflow.target systemd-modules-load.service
+Wants=clientflow.target
+
+[Service]
+Type=exec
+StateDirectory=clientflow-disposable-proof
+StateDirectoryMode=0700
+WorkingDirectory=/opt/clientflow-distribution-lab
+ExecStartPre=/usr/sbin/modprobe qemu_fw_cfg
+ExecStartPre=/usr/bin/udevadm settle --timeout=30
+ExecStart=/opt/clientflow-distribution-lab/venv/bin/python -IB scripts/clientflow_distribution_guest.py
+TimeoutStartSec=60s
+RuntimeMaxSec=26min
+UMask=0077
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

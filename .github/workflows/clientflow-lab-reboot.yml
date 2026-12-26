@@ -1,0 +1,96 @@
+name: ClientFlow disposable archive reboot
+
+"on":
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/clientflow-lab-reboot.yml'
+      - 'scripts/clientflow_lab_*.py'
+      - 'backend/service1/clientflow_distribution_route.py'
+      - 'client/bootstrap/**'
+      - 'client/VERSION'
+      - 'client/release/release-input.json'
+      - 'client/release/lib/clientflow_release/cli.py'
+      - 'client/release/lib/clientflow_release/enrollment.py'
+      - 'backend/service1/clientflow_fresh_install_auth.py'
+      - 'scripts/tests/test_clientflow_lab_*.py'
+      - 'scripts/prepare_clientflow_distribution_lab.py'
+      - 'scripts/clientflow_legacy_preparation.py'
+      - 'scripts/review_clientflow_lab.py'
+      - 'scripts/clientflow_isolated_authority.py'
+      - 'scripts/clientflow_isolated_client.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: archive-reboot-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  archive:
+    if: >-
+      github.repository == 'kulvib/display-planiq' &&
+      github.event.repository.visibility == 'public' &&
+      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-26.04
+    # Same four public workers. Reuse each boot and package cache across both proofs.
+    timeout-minutes: 85
+    strategy:
+      fail-fast: true
+      matrix:
+        lane: [0, 1, 2, 3]
+    env:
+      LANE: ${{ matrix.lane }}
+    steps:
+      - name: Checkout exact review without persistent credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Inspect ephemeral host and prepare pinned offline media
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          /usr/bin/python3 scripts/verify_clientflow_ubuntu2604_host.py --repo "$GITHUB_WORKSPACE"
+          test "$(nproc)" -ge 4
+          test -c /dev/kvm || { echo 'KVM device unavailable on this runner'; exit 3; }
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends --no-upgrade acl apt-utils gnupg fdisk e2fsprogs genisoimage ovmf qemu-system-x86 qemu-utils
+          # Device ACLs can be lost when the runner refreshes the KVM device.
+          # The system group is confined to this ephemeral job VM.
+          sudo usermod -aG kvm "$(id -un)"
+          getfacl -p /dev/kvm
+          mkdir -m 700 "$RUNNER_TEMP/cf-lab"
+          sg kvm -c 'python3 -IB scripts/clientflow_lab_reboot.py prepare "$RUNNER_TEMP/cf-lab" "$LANE"'
+      - name: Verify the approved GitHub assets for this lane
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB scripts/clientflow_lab_reboot.py inputs "$RUNNER_TEMP/cf-lab" "$LANE"
+      - name: Pin the isolated PR builder
+        if: github.event_name == 'pull_request'
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "3.13.14"
+          pip-version: "26.1.2"
+      - name: Rebuild the PR wheel and exercise all predecessors without publishing
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/cf-delivery"
+          "$RUNNER_TEMP/cf-delivery/bin/python" -m pip install --disable-pip-version-check --require-hashes -r backend/requirements.lock.txt
+          "$RUNNER_TEMP/cf-delivery/bin/python" -IB scripts/clientflow_lab_delivery.py "$RUNNER_TEMP/cf-lab" "$LANE"
+          python -m pip install --disable-pip-version-check --no-deps --require-hashes --only-binary=:all: -r client/release/release-build-requirements.lock.txt
+          if [ "$LANE" = 2 ] || [ "$LANE" = 3 ]; then
+            sg kvm -c 'export LD_LIBRARY_PATH="$pythonLocation/lib"; python -IB scripts/clientflow_lab_candidate.py "$RUNNER_TEMP/cf-lab" "$LANE"'
+          else
+            python -IB scripts/clientflow_lab_candidate.py "$RUNNER_TEMP/cf-lab" "$LANE"
+          fi
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+      - name: Exercise resource-bounded disposable guests without repository credentials
+        run: |
+          getfacl -p /dev/kvm
+          sg kvm -c 'python3 -IB scripts/clientflow_lab_reboot.py replay "$RUNNER_TEMP/cf-lab" "$LANE"'

@@ -46,6 +46,15 @@ def test_default_closed_and_no_query_without_pin(monkeypatch):
                                            now=datetime(2026,12,6)) is None
 
 
+def test_review_key_is_the_exact_source_and_target_without_arming_another_client(reviewed, monkeypatch):
+    policy, row, exact, pin = reviewed
+    other = {**pin, "source_release_id": "unrelated-source", "source_bundle_sha256": "c" * 64}
+    monkeypatch.setattr(exercise, "REVIEW_PINS", (pin, other))
+    assert exercise.reviewed_for(policy, row.client_id) == exact[exercise.FIELD]
+    session = SimpleNamespace(exec=lambda _: SimpleNamespace(first=lambda: "already-exercised"))
+    assert exercise.available_binding(session, policy, row.client_id) is None
+
+
 def test_exact_review_and_one_exercise_per_release(reviewed,monkeypatch):
     policy,row,exact,pin=reviewed
     assert machine.validate_binding(exact,row,policy)==exact
