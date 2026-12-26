@@ -91,6 +91,7 @@ def setup_api(req):
     mark("api_setup")
     with Path("/etc/hosts").open("a") as out:
         print("\n127.0.0.1 " + HOST, file=out)
+    mark("backend_user")
     command("useradd", "-r", "-M", "-d", str(DATA), "-s", "/usr/sbin/nologin", "cflabapi")
     DATA.mkdir(mode=0o700)
     (DATA / "operator").write_text(secrets.token_urlsafe(48))
@@ -109,6 +110,7 @@ def setup_api(req):
         LIVESTREAM_V2_CREDENTIAL_PEPPER=secrets.token_urlsafe(48),
     )
     (DATA / "environment.json").write_text(json.dumps(keys))
+    mark("api_tls")
     ca = Path("/usr/local/share/ca-certificates/cf-lab.crt")
     ca.parent.mkdir(parents=True, exist_ok=True)
     command(
@@ -167,6 +169,7 @@ def setup_api(req):
         str(DATA / "tls.crt"),
     )
     (DATA / "ca.key").unlink()
+    mark("api_ca")
     command("update-ca-certificates", timeout=90)
     for path in [DATA, *DATA.iterdir()]:
         shutil.chown(path, user="cflabapi", group="cflabapi")
@@ -270,6 +273,36 @@ def interactive(code):
         for i in re.findall(rb'File "[^"]*/([a-z0-9_-]+(?:\.py)?)", line ([0-9]+)', output)[-6:]:
             mark(b"_".join(i).decode())
         for s in (
+            "package-index",
+            "package-removal",
+            "fresh-install",
+            "RuntimeError",
+            "TransactionError",
+            "registry",
+            "OSError",
+            "not found",
+            "No such file",
+            "afvist",
+            "overdragelse",
+            "installer",
+            "Verificerer embedded",
+            "Signatur",
+            "CF-kode",
+            "approved bundle",
+            "timeout",
+            "curl",
+            "stager",
+            "login",
+            "kontrollerer",
+            "already",
+            "credentials",
+            "svarer",
+            "[OK]",
+            "setup",
+            "retry",
+            "hotfix",
+            "HTTP",
+            "udev",
             "NetworkManager",
             "Traceback",
             "SSL",
@@ -306,40 +339,92 @@ def interactive(code):
         os.close(master)
 
 
+def network():
+    # The server image uses networkd. Let NetworkManager own one isolated
+    # software bridge instead of assigning an Ethernet profile to a veth.
+    from clientflow_release.network_bootstrap import _device_rows
+
+    mark("network")
+    conf = Path("/etc/NetworkManager/conf.d/99-cf-lab.conf")
+    conf.write_text(
+        "[device-cf-lab]\nmatch-device=interface-name:cfbridge\nmanaged=1\nignore-carrier=yes\n"
+    )
+    conf.chmod(0o644)
+    command("systemctl", "restart", "NetworkManager")
+    mark("nm_bridge")
+    try:
+        command(
+            "nmcli",
+            "connection",
+            "add",
+            "save",
+            "no",
+            "type",
+            "bridge",
+            "ifname",
+            "cfbridge",
+            "con-name",
+            "cf-isolated",
+            "connection.autoconnect",
+            "no",
+            "bridge.stp",
+            "no",
+            "ipv4.method",
+            "manual",
+            "ipv4.addresses",
+            "192.0.2.1/30",
+            "ipv4.never-default",
+            "yes",
+            "ipv6.method",
+            "disabled",
+        )
+        command("nmcli", "--wait", "20", "connection", "up", "cf-isolated")
+        mark("bridge_carrier")
+        command("ip", "link", "add", "cfwire", "type", "veth", "peer", "name", "cfpeer")
+        command("ip", "link", "set", "cfwire", "master", "cfbridge")
+        for port in ("cfwire", "cfpeer"):
+            command("ip", "link", "set", port, "up")
+        wait_for(
+            lambda: any(
+                row["state"] == "connected" and row["type"] == "bridge" and row["device"] == "cfbridge"
+                for row in _device_rows()
+            ),
+            25,
+        )
+        require(
+            not command("ip", "route", "show", "default").strip()
+            and Path("/sys/class/net/cfbridge/carrier").read_text().strip() == "1",
+            "Invalid isolated carrier",
+        )
+    except subprocess.CalledProcessError as e:
+        mark("network_rc_" + str(e.returncode))
+        for tag in (
+            "unmanaged",
+            "not found",
+            "unavailable",
+            "not compatible",
+            "suitable device",
+            "invalid",
+            "not allowed",
+            "permission",
+            "unknown",
+            "timeout",
+            "carrier",
+            "failed",
+            "not supported",
+            "missing",
+        ):
+            if tag in (e.stderr or "").lower():
+                mark("nm_" + tag.replace(" ", "_"))
+        raise
+
+
 def enroll(req):
     from scripts import clientflow_lab_graphics
     from clientflow_release import accounts
 
     clientflow_lab_graphics.provision(req["graphics_sha256"], mark, api=req["api_sha256"])
-    mark("network")
-    command("systemctl", "start", "NetworkManager")
-    mark("veth")
-    command("ip", "link", "add", "cfwire", "type", "veth", "peer", "name", "cfpeer")
-    command("ip", "link", "set", "cfpeer", "up")
-    command("udevadm", "settle", "--timeout=20")
-    mark("nm_profile")
-    command("nmcli", "device", "set", "cfwire", "managed", "yes")
-    command(
-        "nmcli",
-        "connection",
-        "add",
-        "type",
-        "ethernet",
-        "ifname",
-        "cfwire",
-        "con-name",
-        "cf-isolated",
-        "ipv4.method",
-        "manual",
-        "ipv4.addresses",
-        "192.0.2.1/30",
-        "ipv4.never-default",
-        "yes",
-        "ipv6.method",
-        "disabled",
-    )
-    command("nmcli", "connection", "up", "cf-isolated")
-    require(not command("ip", "route", "show", "default").strip(), "Unexpected egress")
+    network()
     setup_api(req)
     mark("factory")
     accounts.provision_human_accounts(prompt_admin_password=False, admin_password=secrets.token_urlsafe(32))
@@ -356,8 +441,11 @@ def enroll(req):
             ROOT / "frontend/public/brand/planiq-display" / name, ROOT / "client/bootstrap" / name
         )
     common.install_persistent_bootstrap(ROOT / "client/bootstrap")
+    mark("factory_login")
     common.prepare_factory_graphical_login()
+    mark("factory_sudoers")
     common.install_customer_activation_sudoers()
+    mark("factory_state")
     common.write_factory_state(
         client_name="Disposable kiosk", operator_user="cfoperator", handoff_ready=True
     )
@@ -547,6 +635,7 @@ def validate(req, proof, seen, denials):
 def diagnostics():
     # Keep logs private even on setup failure. Emit only fixed tags and source locations.
     for name in (
+        "NetworkManager",
         "cf-lab-api",
         "gdm",
         "clientflow-first-activation",
@@ -562,6 +651,10 @@ def diagnostics():
                 mark(name.replace("-", "_") + "_" + status)
             logs = command("journalctl", "-b", "--no-pager", "-o", "cat", "-n", "90", "-u", name)
             for tag in (
+                "unmanaged",
+                "unavailable",
+                "carrier",
+                "not compatible",
                 "Traceback",
                 "ModuleNotFoundError",
                 "Permission denied",

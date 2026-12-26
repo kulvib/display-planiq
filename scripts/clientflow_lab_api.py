@@ -192,7 +192,7 @@ def main():
     require(
         ROOT == Path("/opt/cf-lab")
         and os.geteuid() != 0
-        and {p.name for p in Path("/sys/class/net").iterdir()} <= {"lo", "cfwire", "cfpeer"}
+        and {p.name for p in Path("/sys/class/net").iterdir()} <= {"lo", "cfwire", "cfpeer", "cfbridge"}
         and not any(p.exists() for p in Path("/sys/class/net").glob("*/device")),
         "Wrong customer guest",
     )
