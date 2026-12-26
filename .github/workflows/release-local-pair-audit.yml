@@ -51,3 +51,42 @@ jobs:
           path: ${{ runner.temp }}/APPROVED_LOCAL_PAIR_EVIDENCE.json
           if-no-files-found: error
           retention-days: 30
+
+      # Reuse this read-only job and three verified TARs while the exact
+      # registration is pending. Never write to either remote branch.
+      - name: Assemble the reviewed 1274 registration in a disposable worktree
+        id: registration
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.head_ref == 'codex/i684-reconcile-matrix-result' &&
+          github.event.pull_request.base.sha == '1509cb0009a3e4c59e3d080fbfc69c6f4d8205ae'
+        shell: bash
+        run: |
+          set -euo pipefail
+          registration=8510dc51aa87d54a572e2de0a78d8c1bd95dd9fb
+          test "$(git rev-parse refs/remotes/origin/clientflow/reviewed-successor-1274)" = "$registration"
+          test "$(git rev-parse "$registration^")" = 1509cb0009a3e4c59e3d080fbfc69c6f4d8205ae
+          git worktree add --detach "$RUNNER_TEMP/combined" "$GITHUB_SHA"
+          cd "$RUNNER_TEMP/combined"
+          git diff --binary "$registration^" "$registration" | git apply --3way --index
+          sha256sum --strict --quiet --check SHA256SUMS.txt
+          git diff --cached --exit-code "$registration" -- backend/service1/clientflow_{fleet_review_chain.py,managed_release_registry.py,managed_release_registry.json,successor_1274_review.stage.json}
+          echo "verified=true" >> "$GITHUB_OUTPUT"
+      - name: Audit the combined catalog and recheck all registered rollback bytes
+        if: steps.registration.outputs.verified == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/combined"
+          python3 scripts/verify_clientflow_managed_archive.py --review-successor
+          python3 scripts/verify_clientflow_local_pair_archive.py --download --source-release-id clientflow-1.4.24-seq-1274 \
+            --reuse "$RUNNER_TEMP/registered-local-pair" --directory "$RUNNER_TEMP/combined-pair"
+      - name: Verify the combined recovery components and local return without credentials
+        if: steps.registration.outputs.verified == 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/combined"
+          python3 scripts/verify_clientflow_local_pair_archive.py --directory "$RUNNER_TEMP/combined-pair" \
+            --source-release-id clientflow-1.4.24-seq-1274 --output "$RUNNER_TEMP/REHEARSAL_1274.json"

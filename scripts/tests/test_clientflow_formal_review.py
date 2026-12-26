@@ -29,7 +29,7 @@ NOW = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
 
 
 @pytest.fixture
-def case(prior_closed_standard):
+def case(prior_closed_standard, promoted_1273):
     p = formal.managed.current_policy()
     r = formal.managed.load_registry()
     matrix = acceptance.verified_compatibility(r, p)

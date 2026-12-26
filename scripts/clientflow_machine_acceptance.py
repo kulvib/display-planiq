@@ -74,9 +74,9 @@ def _already_observed(engine, policy, runtime):
     # Only an optimization. A hit can suppress work but never yields a proposal.
     with Session(engine, autoflush=False) as session:
         acceptance.require_no_human_decision(session, policy.target)
-        from service1.clientflow_closed_selection import selection, require_observed_control
+        from service1.clientflow_closed_selection import applicable_selection, require_observed_control
 
-        if selection() is not None:
+        if applicable_selection(managed.load_registry(), managed.load_catalog()) is not None:
             # The deployed target has no source proposal left to record.
             # Verify its receipt, never copy a decision to a different runtime.
             require_observed_control(session, policy)

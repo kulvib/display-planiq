@@ -14,7 +14,9 @@ import sys
 import tempfile
 
 from scripts import clientflow_closed_correction_startup as legacy
-from service1.clientflow_closed_selection import selection
+from service1.clientflow_closed_selection import (
+    SUCCESSOR_REGISTRY, applicable_selection, require_predecessor_receipt, selection,
+)
 from service1.clientflow_closed_correction_transaction import (
     ClosedCorrectionRotation, _control_row, classify_binding,
     expected_forward_receipt, filesystem_plan,
@@ -173,6 +175,11 @@ def verify_live_authority(conn, old, review, plan, *, restoring, completed, resu
     require(os.environ.get("CLIENTFLOW_QUALIFICATION_ENABLED", "0") == "0",
             "Historical qualification authority must remain closed")
     catalog = managed.load_catalog()
+    if plan["proposed_registry_fingerprint"] == SUCCESSOR_REGISTRY:
+        # The outer peer owns the lock and transaction through the final CAS.
+        with Session(bind=conn, autoflush=False, join_transaction_mode="rollback_only") as session:
+            require_predecessor_receipt(session, review["registry_draft"], catalog)
+            session.commit()
     security = read_release_security_policy()
     protected = plan["before"] if restoring else plan["after"]
     require(all(plan["rotation_snapshots"][rid]["target_release_sequence"]
@@ -249,6 +256,16 @@ def _closed_startup(fd, owner, review, plan, selected, command, request):
         plan["proposed_registry_fingerprint"], artifact_owner=owner, under_lock=under_lock)
 
 
+def promotion_for(review):
+    # Both processes select the same protocol from the pinned forward review.
+    # A restore loads the predecessor registry but owns the successor journal.
+    registry = review["registry_draft"]
+    if fingerprint(registry) == SUCCESSOR_REGISTRY:
+        from service1.clientflow_managed_rollout import load_catalog
+        return applicable_selection(registry, load_catalog())
+    return selection()
+
+
 def worker():
     from scripts import clientflow_rotation_startup as startup
     from scripts.clientflow_rotation_lock_review import lock_authority
@@ -269,7 +286,7 @@ def worker():
         transaction = conn.begin()
         try:
             lock_authority(conn)
-            selected = selection()
+            selected = promotion_for(review)
             if selected is not None:
                 require(request["completed"] is True and request["restoring"] is False
                         and request["resuming"] is False and request["verified_archive"] == {}
@@ -311,7 +328,7 @@ def execute(fd, *, mode):
     restoring = mode == MODES[1]
     resume = "new" if restoring else resume_state(fd, review, plan)
     completed, resuming = resume == "completed", resume == "pending"
-    selected_closed = selection()
+    selected_closed = promotion_for(review)
     if selected_closed is not None:
         require(completed and not restoring and not resuming, "Promotion cannot rotate or restore")
     with tempfile.TemporaryDirectory(prefix="clientflow-fleet-archive-", dir="/tmp") as tmp:

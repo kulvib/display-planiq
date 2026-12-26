@@ -30,7 +30,7 @@ def request(plan, sid):
 def test_matrix_has_no_optional_or_duplicated_edges():
     plan = lab.matrix()
     groups = [lab.sources(plan, lane) for lane in range(lab.LANES)]
-    assert [len(g) for g in groups] == [6, 6, 5, 5]
+    assert [len(g) for g in groups] == {1273: [6, 6, 5, 5], 1274: [6, 6, 6, 5]}[plan.target["target_release_sequence"]]
     assert set(sum(groups, [])) == set(plan.sources)
     for group in groups:
         assert sum(lab.vm.preparation(plan, s) == lab.vm.ASSISTED for s in group) == 1
@@ -190,7 +190,7 @@ def test_only_latest_predecessor_carries_the_independent_clean_install():
     plan = lab.matrix()
     requests = [request(plan, sid) for sid in plan.sources]
     (req,) = [r for r in requests if "fresh_install_sha256" in guest.proof_fields(r)]
-    assert req["edge"]["source"]["target_release_sequence"] == 1272
+    assert req["edge"]["source"]["target_release_sequence"] == plan.target["target_release_sequence"] - 1
     data = dict(
         request_sha256=lab.fingerprint(req),
         boot=str(uuid.uuid4()),
@@ -215,9 +215,9 @@ def test_pr_candidate_reuses_every_archive_once_including_current_target():
     plan = lab.matrix()
     rows, _, _ = scope()
     groups = [preview.partition(plan, rows, lane) for lane in range(lab.LANES)]
-    assert [len(g) for g in groups] == [6, 6, 5, 6]
+    assert [len(g) for g in groups] == {1273: [6, 6, 5, 6], 1274: [6, 6, 6, 6]}[plan.target["target_release_sequence"]]
     assert sorted(row["snapshot"]["target_release_sequence"] for g in groups for row in g) == sorted(
-        set(range(1250, 1274)) - {1253}
+        set(range(1250, plan.target["target_release_sequence"] + 1)) - {1253}
     )
     for lane, group in enumerate(groups):
         media = set(lab.sources(plan, lane)) | {plan.target_id}

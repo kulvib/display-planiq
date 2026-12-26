@@ -130,7 +130,15 @@ def test_actual_registered_fleet_scope_uses_reviewed_successor_and_no_open_autho
     from service1.clientflow_managed_release_registry import closed_managed_catalog, closed_promotion_mode
     prior = closed_managed_catalog(registry, registry["active"]["source_release_id"])
     assert require_closed_managed_binding(registry, prior, review["proposed_control"])
-    assert closed_promotion_mode(registry, managed.load_catalog(), review["proposed_control"]) == "pending"
+    catalog = managed.load_catalog()
+    if catalog == prior:
+        assert catalog == review["catalog_unchanged"]
+        stable = require_closed_managed_binding(registry, catalog, review["proposed_control"])
+        assert stable["target_release_id"] == registry["active"]["source_release_id"]
+        with pytest.raises(ValueError):
+            closed_promotion_mode(registry, catalog, review["proposed_control"])
+    else:
+        assert closed_promotion_mode(registry, catalog, review["proposed_control"]) == "pending"
     assert load_reference(registry) == entry["reference"]
     assert all(policy in managed.active_policies() for policy in edges)
     for policy in edges:

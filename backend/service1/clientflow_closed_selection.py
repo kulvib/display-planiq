@@ -53,10 +53,81 @@ def receipt(selected, registry, catalog, control):
             "ordinary_distribution_authorized": False, "human_attestation_created": False}
 
 
+# Separate the durable 1273 decision from the authority to execute it.
+# The reviewed successor retains 1273 as closed standard. Its registration
+# advances the control once more, without promoting 1274.
+PROMOTED_REGISTRY = "a069fec8856e50eabaa268ed8eaf47e32066b1e6a175eda04652fdaccfc8f96e"
+SUCCESSOR_REGISTRY = "843e93413d5800e84d0ce1066cfda70c781d78a47107261d63d84a1ca1fe0209"
+PROMOTED_SELECTION = "1ace7e83915affb3e677387fe02e4d565b56abe95e335f8373c6171ae2eea587"
+
+
+def predecessor_promotion(registry, catalog, selected):
+    """Return only the exact, separately pinned, already reviewed handoff."""
+    from .clientflow_fleet_review_chain import reviewed_entry_for
+    from .clientflow_managed_release_registry import require, require_closed_managed_binding
+
+    entry = reviewed_entry_for(SUCCESSOR_REGISTRY)
+    old, review = entry["predecessor"], entry["review"]
+    prior, proposed = review["current_control"], review["proposed_control"]
+    require(fingerprint(registry) == SUCCESSOR_REGISTRY == fingerprint(review["registry_draft"])
+            and fingerprint(old) == PROMOTED_REGISTRY
+            and fingerprint(selected) == PROMOTED_SELECTION
+            and fingerprint(catalog) == fingerprint(review["catalog_unchanged"])
+            and prior["stable_release_id"] == old["active"]["target_release_id"]
+            and proposed == dict(prior, revision=prior["revision"] + 1)
+            and registry["active"]["enabled"] is False,
+            "Unreviewed predecessor promotion")
+    require_closed_managed_binding(old, catalog, prior)
+    require_closed_managed_binding(registry, catalog, proposed)
+    proposal = dict(catalog=catalog, control=prior, mutation_authorized=False,
+                    deployment_authorized=False, promotion_authorized=False,
+                    fresh_install_authorized=False, rollback_authorized=False)
+    require(fingerprint(proposal) == selected["proposal_sha256"], "Wrong predecessor proposal")
+    return entry
+
+
+def applicable_selection(registry, catalog):
+    """Never replay the previous promotion under a different release identity."""
+    selected = selection()
+    if fingerprint(registry) == SUCCESSOR_REGISTRY:
+        predecessor_promotion(registry, catalog, selected)
+        return None
+    return selected
+
+
+def require_predecessor_receipt(session, registry, catalog):
+    """Check the original two durable audit rows, including their release key."""
+    from .clientflow_managed_release_registry import require, transition_record
+    from .clientflow_managed_rollout import ReleasePolicy
+
+    selected = selection()
+    entry = predecessor_promotion(registry, catalog, selected)
+    old = entry["predecessor"]
+    active = old["active"]
+    source, target = transition_record(old, source=active["source_release_id"],
+        target=active["target_release_id"], revision=active["revision"])
+    policy = ReleasePolicy(source["snapshot"], target["snapshot"], target["release"],
+                           active["revision"], active["enabled"])
+    label = selected["review_sha256"]
+    approval = event(session, policy, AUTHORIZATION, label)
+    completion = event(session, policy, COMPLETION, label)
+    prior = entry["review"]["current_control"]
+    require(approval is not None and fingerprint(approval) == selected["authorization_sha256"]
+            and approval["review_sha256"] == label and approval["control"] == prior
+            and approval["proposal_sha256"] == selected["proposal_sha256"]
+            and fingerprint(completion) == fingerprint(receipt(selected, old, catalog, prior)),
+            "Missing exact predecessor authorization or completion")
+
+
 def require_observed_control(session, policy):
     """Only for the qualification of an already authenticated installation."""
     from . import clientflow_managed_rollout as managed
 
+    registry = managed.load_registry()
+    if fingerprint(registry) == SUCCESSOR_REGISTRY:
+        control = managed.require_control_binding(session, policy)
+        require_predecessor_receipt(session, registry, managed.load_catalog())
+        return control
     selected = selection()
     if selected is None:
         return managed.require_control_binding(session, policy)

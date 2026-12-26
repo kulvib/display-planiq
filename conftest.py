@@ -38,6 +38,38 @@ HISTORICAL = frozenset((
 
 
 @pytest.fixture
+def promoted_1273(monkeypatch):
+    """Pin only scenarios whose original 1273 inputs must remain reproducible."""
+    from service1 import clientflow_managed_release_registry as registry
+    from service1.clientflow_closed_selection import PROMOTED_REGISTRY
+    from service1.clientflow_fleet_review_chain import reviewed_entry_for
+    from service1.clientflow_rotation_planning import fingerprint
+
+    old = reviewed_entry_for(PROMOTED_REGISTRY)["review"]["registry_draft"]
+    assert fingerprint(old) == PROMOTED_REGISTRY and old["active"]["revision"] == 23
+    monkeypatch.setattr(registry, "_load", lambda: old)
+    return old
+
+
+@pytest.fixture
+def candidate_1274_repo(promoted_1273, tmp_path):
+    """Replay the pre-registration contract with the genuine reviewed predecessor."""
+    import json
+    from scripts import clientflow_general_candidate_contract as contract
+
+    repo = tmp_path / "candidate"
+    for path in (contract.INPUT, "client/VERSION", contract.RUNTIME_LOCK, contract.REGISTRY,
+                 contract.CATALOG, contract.POLICY):
+        out = repo / path
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if path == contract.REGISTRY:
+            out.write_text(json.dumps(promoted_1273))
+        else:
+            out.write_bytes((ROOT / path).read_bytes())
+    return repo
+
+
+@pytest.fixture
 def prior_closed_standard(monkeypatch, tmp_path):
     """Archived source for tests that exercise the pre-promotion state."""
     import hashlib
@@ -45,14 +77,15 @@ def prior_closed_standard(monkeypatch, tmp_path):
 
     old = ROOT / "backend/service1/clientflow_release_catalog_1255_closed.stage.json"
     assert hashlib.sha256(old.read_bytes()).hexdigest() == "12a014761926a19b844c4b8f6541cb2b6fd3731ee2517ec38fee5102b006abf4"
-    with monkeypatch.context() as scoped:
-        scoped.setattr(releases, "CATALOG_PATH", old)
-        scoped.setattr(closed, "FILE", tmp_path / "pre-promotion-no-selection.json")
+    # Share one LIFO undo stack with the promotion test. A nested context
+    # would restore FILE before the test undoes its second override.
+    monkeypatch.setattr(releases, "CATALOG_PATH", old)
+    monkeypatch.setattr(closed, "FILE", tmp_path / "pre-promotion-no-selection.json")
+    releases.load_catalog.cache_clear()
+    try:
+        yield
+    finally:
         releases.load_catalog.cache_clear()
-        try:
-            yield
-        finally:
-            releases.load_catalog.cache_clear()
 
 
 @pytest.fixture(autouse=True)

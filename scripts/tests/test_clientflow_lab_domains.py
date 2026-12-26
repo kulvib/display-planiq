@@ -39,7 +39,7 @@ def service_request():
     )
 
 
-def test_separate_proof():
+def test_separate_proof(promoted_1273):
     req = service_request()
     proof = dict(
         request_sha256=lab.fingerprint(req),
@@ -98,7 +98,7 @@ def test_units(tmp_path):
         domains.unit_scope(tx, tmp_path)
 
 
-def test_all_six_credentials_over_tls(tmp_path):
+def test_all_six_credentials_over_tls(tmp_path, promoted_1273):
     src = lab.matrix().target
     manifest = dict(
         release_id=src["target_release_id"],
@@ -125,11 +125,11 @@ def test_all_six_credentials_over_tls(tmp_path):
             assert err.value.code == 503 and events[domain].is_set()
 
 
-def test_server_preparation_rejects_mixed_inputs_before_reading_media(tmp_path):
+def test_server_preparation_rejects_mixed_inputs_before_reading_media(tmp_path, candidate_1274_repo):
     from scripts import clientflow_lab_candidate as preview
 
     source = service_request()["edge"]["target"]
-    ref = preview.contract.general_candidate(preview.ROOT)[2][lab.matrix().target_id]
+    ref = preview.contract.general_candidate(candidate_1274_repo)[2][lab.matrix().target_id]
     for wrong in [dict(ref, downloaded_bytes_verified=False), dict(ref, snapshot=source)]:
         with pytest.raises(ValueError):
             preview.server_preparation(tmp_path / "absent.tar", wrong, source)
@@ -209,7 +209,9 @@ def test_media_inventory_rejects_replacements_and_unsafe_paths(tmp_path):
         inventory(tmp_path)
 
 
-def test_closed_release_review_rejects_unexpected_approval(monkeypatch):
+def test_closed_release_review_rejects_unexpected_approval(monkeypatch, candidate_1274_repo):
+    from scripts import review_clientflow_lab
+    monkeypatch.setattr(review_clientflow_lab, "ROOT", candidate_1274_repo)
     from scripts.review_clientflow_lab import release_review
     from service1 import clientflow_rollback_pair_policy as approvals
 
@@ -228,7 +230,7 @@ def test_desktop_media_includes_full_platform_dependencies():
     assert "chrony" not in packages and "chrony" in platform_packages(b"")
 
 
-def test_real_seat_and_three_distinct_boot_receipts(tmp_path):
+def test_real_seat_and_three_distinct_boot_receipts(tmp_path, promoted_1273):
     from scripts.clientflow_lab_seat import check_session, session_unit
 
     session = dict(
