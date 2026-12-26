@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "backend"), str(ROOT / "client/release/lib")]
 
 from scripts.verify_clientflow_managed_archive import (  # noqa: E402
-    api, download, metadata, registered_metadata, require, verify_download, REPOSITORY,
+    api, download, metadata, registered_metadata, require, verify_download,
 )
 from scripts import clientflow_reviewed_archive_audits as historical
 from service1.clientflow_managed_release_registry import load_registry  # noqa: E402
