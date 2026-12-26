@@ -28,7 +28,7 @@ HISTORY = ROOT / "registered-history.json"
 
 def sockets(sequence):
     require(
-        type(sequence) is int and 1250 <= sequence <= 1273 and sequence != 1253,
+        type(sequence) is int and 1250 <= sequence <= 1274 and sequence != 1253,
         "Unknown systemd inventory",
     )
     return 10 + sum(sequence >= boundary for boundary in (1260, 1262, 1266))

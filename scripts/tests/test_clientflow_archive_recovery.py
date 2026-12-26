@@ -115,11 +115,18 @@ def test_failed_live_approval_and_unavailable_transport_do_not_replay():
 
 def test_continuity_is_one_exact_blob_transition(monkeypatch):
     content = (gate.ROOT / gate.VERIFIER_PATH).read_bytes()
-    assert hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest() == gate.REVIEWED_VERIFIER
+    from scripts import clientflow_release_reconcile as coordinator
+    reader = hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest()
+    assert reader == coordinator.REGISTRATION_READER
+    assert gate.REVIEWED_VERIFIER == "6ed60661fe36b14a8c9f22c65385c494afe90fc5"
     objects = {gate.RECOVERY_SOURCE + ":" + gate.VERIFIER_PATH: gate.PREVIOUS_VERIFIER,
                HEAD + ":" + gate.VERIFIER_PATH: gate.REVIEWED_VERIFIER, "HEAD": HEAD}
     monkeypatch.setattr(gate.matrix, "git", lambda repo, *args: objects.get(args[-1], "f"*40))
     gate.require_candidate_continuity(gate.ROOT, gate.RECOVERY_SOURCE, HEAD)
+    objects[HEAD + ":" + gate.VERIFIER_PATH] = reader
+    with pytest.raises(ValueError, match="Candidate inputs"):
+        gate.require_candidate_continuity(gate.ROOT, gate.RECOVERY_SOURCE, HEAD)
+    objects[HEAD + ":" + gate.VERIFIER_PATH] = gate.REVIEWED_VERIFIER
     with pytest.raises(ValueError):
         gate.require_candidate_continuity(gate.ROOT, "a"*40, HEAD)
     for path in gate.CONTINUITY_PATHS:

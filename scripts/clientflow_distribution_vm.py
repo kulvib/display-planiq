@@ -58,6 +58,7 @@ def runner_digest():
         "scripts/distribution-lab/clientflow-disposable-proof.service",
         "backend/service1/clientflow_distribution.py",
         "backend/service1/clientflow_distribution_seals.py",
+        "backend/service1/clientflow_closed_selection.py",
         "backend/requirements.lock.txt",
     )
     return fingerprint({p: hashlib.sha256((ROOT / p).read_bytes()).hexdigest() for p in files})

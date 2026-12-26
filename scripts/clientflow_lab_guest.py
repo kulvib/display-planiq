@@ -104,11 +104,12 @@ def check_request(req):
 def proof_fields(req):
     if req["protocol"] == domains.PROTOCOL:
         return domains.FIELDS
-    # One independent clean installation per matrix, alongside the 1272 case.
+    # One independent clean installation per matrix, alongside the immediate predecessor.
     fields = {"seal", "state_sha256", "identity_sha256"}
     if req["preparation"] == bridge.ASSISTED:
         fields.add("approved_preparer_sha256")
-    if req["edge"]["source"]["target_release_sequence"] == 1272:
+    if (req["edge"]["source"]["target_release_sequence"] + 1
+            == req["edge"]["target"]["target_release_sequence"]):
         fields.add("fresh_install_sha256")
     if req["protocol"] == registered.PROTOCOL:
         fields.update(registered.FIELDS)

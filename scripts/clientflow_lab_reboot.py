@@ -91,7 +91,10 @@ systemctl enable --now cf-archive-proof.service
 
 
 def sources(plan, lane):
-    require(type(lane) is int and 0 <= lane < LANES and len(plan.sources) == 22, "Wrong lane or review")
+    expected = {1273: 22, 1274: 23}.get(plan.target["target_release_sequence"])
+    require(type(lane) is int and 0 <= lane < LANES and len(plan.sources) == expected,
+            "Wrong lane or review")
+    vm.review_matrix(plan)
     ordered = sorted(plan.sources, key=lambda s: plan.sources[s]["target_release_sequence"])
     return ordered[lane::LANES]
 

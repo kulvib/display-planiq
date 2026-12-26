@@ -216,7 +216,8 @@ def test_exact_existing_proposal_requires_parent_tree_and_commit_ref(monkeypatch
         central.validate_existing_proposal(ref, branch, head, tree)
 
 
-def test_publisher_recovers_missing_pr_without_ref_rewrite(monkeypatch, capsys):
+@pytest.mark.parametrize("outcome", ["created", "403", "422", "racing", "moved", "wrong_repo", "500"])
+def test_publisher_recovers_missing_pr_without_ref_rewrite(monkeypatch, capsys, outcome):
     head, base_tree, tree, sha = "a"*40, "b"*40, "c"*40, "d"*40
     branch = "clientflow/reviewed-successor-1267"
     ref = {"ref": "refs/heads/" + branch, "object": {"type": "commit", "sha": sha}}
@@ -242,7 +243,16 @@ def test_publisher_recovers_missing_pr_without_ref_rewrite(monkeypatch, capsys):
         if path == "git/trees":
             return {"sha": tree}
         if path == "pulls":
+            if outcome in {"403", "422", "500"}:
+                raise central.ProposalWriteError(outcome)
+            if outcome == "moved":
+                ref["object"]["sha"] = "e"*40
+                raise central.ProposalWriteError("403")
             present.append(pr)
+            if outcome == "wrong_repo":
+                pr["head"]["repo"]["full_name"] = "other/repo"
+            if outcome == "racing":
+                raise central.ProposalWriteError("403")
             return pr
         raise AssertionError("Unexpected ref or commit mutation")
     monkeypatch.setattr(central, "proposal_files", lambda evidence, plan: {"fixture": b"data"})
@@ -251,6 +261,21 @@ def test_publisher_recovers_missing_pr_without_ref_rewrite(monkeypatch, capsys):
     monkeypatch.setattr(central.continuation, "main_head", lambda: head)
     monkeypatch.setattr(central, "api_write", write)
     plan = {"incoming": {"target_release_sequence": 1267}}
+    if outcome not in {"created", "racing"}:
+        with pytest.raises(ValueError):
+            central.publish({}, plan, head)
+        assert calls == ["git/trees", "pulls"]
+        output = capsys.readouterr().out
+        assert ("SUCCESSOR_REGISTRY_PR=REQUIRED" in output) == (outcome in {"403", "422"})
+        assert "SUCCESSOR_REGISTRY_PR=123" not in output
+        if outcome == "403":
+            assert branch in output and sha in output and head in output
+            present.append(pr)
+            calls.clear()
+            central.publish({}, plan, head)
+            assert calls == ["git/trees"]
+            assert "SUCCESSOR_REGISTRY_PR=123" in capsys.readouterr().out
+        return
     central.publish({}, plan, head)
     assert calls == ["git/trees", "pulls"]
     calls.clear()

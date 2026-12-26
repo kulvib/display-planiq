@@ -22,10 +22,12 @@ RUNTIME = "1" * 40
 
 def test_registry_independent_of_storage():
     plan = dist.matrix()
-    assert len(plan.sources) == 22 and plan.target["target_release_sequence"] == 1273
-    assert {s["target_release_sequence"] for s in plan.sources.values()} == set(range(1250, 1273)) - {1253}
-    assert len(plan.retained) == 3 and len(set(plan.sources) - plan.retained) == 20
-    assert len({fingerprint(plan.edge(s)) for s in plan.sources}) == 22
+    top = plan.target["target_release_sequence"]
+    count = {1273: 22, 1274: 23}[top]
+    assert len(plan.sources) == count
+    assert {s["target_release_sequence"] for s in plan.sources.values()} == set(range(1250, top)) - {1253}
+    assert len(plan.retained) == 3 and len(set(plan.sources) - plan.retained) == count - 2
+    assert len({fingerprint(plan.edge(s)) for s in plan.sources}) == count
     with pytest.raises(ValueError):
         plan.edge("clientflow-1.4.3-seq-1253")
 
@@ -67,7 +69,7 @@ def test_direct_original_history_only():
     measured = {3: proof(newest, 3), 4: proof(newest, 4)}
     result = dist.direct_coverage(plan, measured)
     assert result["authenticated_update_count"] == result["live_recovery_count"] == 1
-    assert len(result["paths"]) == 22 and len(result["blockers"]) == 2
+    assert len(result["paths"]) == len(plan.sources) and len(result["blockers"]) == 2
     measured = {i: proof(s, i) for i, s in enumerate(plan.sources, 1)}
     assert dist.direct_coverage(plan, measured)["blockers"] == []
     for key in ("journal_sha256", "recovery_sha256", "failed_deployment_id"):
@@ -119,7 +121,7 @@ def test_stale_pass_is_not_reusable(change):
 
 
 @pytest.mark.parametrize("ordinary", [True, False])
-def test_modes_must_agree_without_opening_closed_projection(ordinary):
+def test_modes_must_agree_without_opening_closed_projection(ordinary, promoted_1273):
     plan = dist.matrix()
     catalog = json.loads((ROOT / "clientflow_release_catalog.json").read_bytes())
     original = deepcopy(catalog)
@@ -195,7 +197,7 @@ def test_bounded_mixed_fleet_reconnect_and_scope(size):
     clients = {
         i: dict(
             organization_id=i % 5 + 1,
-            release_id=sources[i % 22],
+            release_id=sources[i % len(sources)],
             online=i % 3 != 0,
             busy=False,
             evidence="durable_installation",
@@ -321,7 +323,7 @@ def lab_fixture(plan, source):
         restored=source,
         interruption="staged_sigkill_resumed",
         failure="health_check",
-        high_water=1273,
+        high_water=plan.target["target_release_sequence"],
         identity_sha256="a" * 64,
         prepared_runtime_sha256=fingerprint([source, "prepared"]),
         exchange=exchange,
@@ -361,9 +363,9 @@ def test_guest_proof_binds_source_target_fault_downloads_and_reboot(tmp_path):
     for change in (
         dict(interruption=None),
         dict(prepared_runtime_sha256=""),
-        dict(high_water=1273.0),
+        dict(high_water=float(plan.target["target_release_sequence"])),
         dict(reboot=result["boot"]),
-        dict(high_water=1272),
+        dict(high_water=plan.target["target_release_sequence"] - 1),
         dict(services=[]),
         dict(request={**request, "nonce": "0" * 64}),
         dict(restored=plan.target_id),
@@ -422,16 +424,16 @@ def test_authenticated_local_rollback_dependency_survives_retention():
     inventory = dict(
         active_release_id=plan.target_id,
         previous_release_id=latest,
-        highest_release_sequence=1273,
+        highest_release_sequence=plan.target["target_release_sequence"],
         records=[plan.target, plan.sources[latest], plan.sources[middle], plan.sources[old]],
     )
-    rollback = dict(state="observed", candidates=[dict(source="local", sequence=1270)])
+    rollback = dict(state="observed", candidates=[dict(source="local", sequence=plan.sources[old]["target_release_sequence"])])
     result = dist.review_local(plan, inventory, rollback, complete=True)
     assert old in result["keep"] and result["review_candidates"] == [middle]
-    rollback["candidates"].append(dict(source="local", sequence=1271))
+    rollback["candidates"].append(dict(source="local", sequence=plan.sources[middle]["target_release_sequence"]))
     result = dist.review_local(plan, inventory, rollback, complete=True)
     assert result["blockers"] and result["review_candidates"] == []
-    rollback["candidates"].append(dict(source="local", sequence=1272))
+    rollback["candidates"].append(dict(source="local", sequence=plan.sources[latest]["target_release_sequence"]))
     with pytest.raises(ValueError):
         dist.review_local(plan, inventory, rollback, complete=True)
 
@@ -441,7 +443,7 @@ def test_blocked_paths_remain_in_matrix_and_cannot_reenter_after_reconnect():
 
     plan = dist.matrix()
     status = review_matrix(plan)
-    assert len(status) == 22
+    assert len(status) == len(plan.sources)
     assert {plan.sources[s]["target_release_sequence"] for s in status if status[s]} == {
         1250,
         1251,
@@ -503,7 +505,7 @@ def test_no_outdated_runner_or_duplicate_json_keys(tmp_path):
 def test_all_eligible_checkpoint_reuse_cannot_shrink_denominator(tmp_path):
     plan = dist.matrix()
     images = {sid: fingerprint([sid, "image"]) for sid, v in vm.review_matrix(plan).items() if not v}
-    assert len(images) == 18
+    assert len(images) == len(plan.sources) - 4
     files = []
     for sid in images:
         data = lab_fixture(plan, sid)
@@ -514,7 +516,7 @@ def test_all_eligible_checkpoint_reuse_cannot_shrink_denominator(tmp_path):
             vm.checkpoint(tmp_path, plan, case)
         files.append(tmp_path / (sid + ".json"))
     result = vm.collect(files, images)
-    assert len(result["completed"]) == 18 and result["required"] == 22
+    assert len(result["completed"]) == len(plan.sources) - 4 and result["required"] == len(plan.sources)
     assert len(result["missing_sources"]) == 4 and not result["vm_matrix_complete"]
     assert not result["counts_as_live"] and not any(result[k] for k in dist.NO_GRANT)
     broken = json.loads(files[-1].read_bytes())
@@ -566,7 +568,7 @@ def test_assisted_lab_cannot_claim_native_or_ordinary_qualification(tmp_path):
         images[sid] = req["image_sha256"]
         paths.append(tmp_path / (sid + ".json"))
     result = vm.collect(paths, images)
-    assert result["vm_matrix_complete"] and result["required"] == 22
+    assert result["vm_matrix_complete"] and result["required"] == len(plan.sources)
     assert len(result["assisted_sources"]) == 4
     assert result["assisted_sources"] == sorted(result["native_preparation_blockers"])
     assert not result["counts_as_live"] and not result["direct_forward_certified"]
@@ -715,15 +717,15 @@ def test_closed_review_recomputes_each_deficit_and_rejects_replaced_paths():
     )
     result = dist.distribution_report(report, coverage, RUNTIME)
     assert not result["production_authorized"]
-    assert all(len(v) == 21 for v in result["outstanding_sources"].values())
+    assert all(len(v) == len(plan.sources) - 1 for v in result["outstanding_sources"].values())
     assert "missing_authenticated_direct_updates" in result["blockers"]
     assert {"ordinary_server_rollback_pair_missing", "ordinary_local_rollback_pair_missing",
             "ordinary_fresh_install_review_required", "fresh_qualification_not_observed"} <= set(result["blockers"])
     for change in (
         dict(authenticated_update_count=True),
-        dict(live_recovery_count=22),
+        dict(live_recovery_count=len(plan.sources)),
         dict(paths=coverage["paths"][:-1]),
-        dict(paths=coverage["paths"][:1] * 22),
+        dict(paths=coverage["paths"][:1] * len(plan.sources)),
     ):
         with pytest.raises(ValueError):
             dist.distribution_report(report, {**coverage, **change}, RUNTIME)

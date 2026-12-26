@@ -131,10 +131,11 @@ def review_routes(plan, records, commit, seen):
 
 
 def review_services(plan, archives, routes, commit, seen, domain, customer):
+    count = len(plan.sources)
     by_id = {a["source"]: a for a in archives}
     assisted = {r["source"]: r["operations"] for r in routes}
     require(
-        len(archives) == len(by_id) == 22 and set(by_id) == set(plan.sources),
+        len(archives) == len(by_id) == count and set(by_id) == set(plan.sources),
         "Incomplete service matrix",
     )
     observations = []
@@ -164,10 +165,10 @@ def review_services(plan, archives, routes, commit, seen, domain, customer):
             observations.extend(a["registered_path"])
             identities.add(a["proof"]["service_identity"])
     require(
-        len(identities) == 44
-        and len(observations) == 70
+        len(identities) == 2 * count
+        and len(observations) == 3 * count + 4
         and sum(s["legacy_status"] for s in observations) == 9
-        and all(len({a["proof"][key] for a in archives}) == 22 for key in lab.registered.FIELDS),
+        and all(len({a["proof"][key] for a in archives}) == count for key in lab.registered.FIELDS),
         "Reused credentials or incomplete service history",
     )
     return dict(

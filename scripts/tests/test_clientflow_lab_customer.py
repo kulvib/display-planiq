@@ -15,7 +15,7 @@ from service1.clientflow_distribution_route import (
 )
 
 
-def test_full_customer_report(tmp_path):
+def test_full_customer_report(tmp_path, promoted_1273):
     req = dict(
         service_request(),
         protocol=customer.PROTOCOL,
@@ -134,8 +134,8 @@ def test_retained_route_requires_exact_identity_and_two_separate_hops():
     assert total == 4
 
 
-def test_candidate_rotation_preserves_bridge_and_recovery_without_grants():
-    _, _, refs = review.preview.contract.general_candidate(review.ROOT)
+def test_candidate_rotation_preserves_bridge_and_recovery_without_grants(candidate_1274_repo):
+    _, _, refs = review.preview.contract.general_candidate(candidate_1274_repo)
     proposal = review.rotation(lab.matrix(), service_request()["edge"]["target"], refs)
     assert (
         proposal["release_slots"] == len(set(proposal["pr_candidate_inventory"])) == 3

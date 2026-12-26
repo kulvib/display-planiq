@@ -161,12 +161,41 @@ def recovery_matrix(build, matrices, head, now):
     return dispatch(gate.MATRIX, {"build_run_id": build["id"]}, head, prior[0], now)
 
 
+# The sole recovery has already been approved and archived. A later archive
+# reader must never become an alternative producer for that signed candidate.
+REGISTRATION_READER = "7cb6503d0dc05581d70a940bb4fbe29792dd7829"
+REGISTRATION_HEAD = "8510dc51aa87d54a572e2de0a78d8c1bd95dd9fb"
+REGISTRATION_PARENT = "1509cb0009a3e4c59e3d080fbfc69c6f4d8205ae"
+
+
+def awaiting_registration(build, rid, head):
+    if (rid != gate.RECOVERY_RID or build["head_sha"] != gate.RECOVERY_SOURCE
+            or build["id"] != gate.RECOVERY_BUILD
+            or gate.matrix.git(ROOT, "rev-parse", head + ":" + gate.VERIFIER_PATH) != REGISTRATION_READER):
+        return False
+    # Read-only terminal state. Neither a changed reader nor a branch grants
+    # approval. Only suppress a duplicate dispatch for this exact review.
+    ref = "heads/clientflow/reviewed-successor-1274"
+    row = gate.api("git/ref/" + ref)
+    require(row.get("ref") == "refs/" + ref and row["object"]["type"] == "commit"
+            and row["object"]["sha"] == REGISTRATION_HEAD
+            and ancestor(REGISTRATION_PARENT, head), "Registration branch changed")
+    for path in gate.CONTINUITY_PATHS:
+        if path != gate.VERIFIER_PATH:
+            require(gate.matrix.git(ROOT, "rev-parse", REGISTRATION_PARENT + ":" + path)
+                    == gate.matrix.git(ROOT, "rev-parse", head + ":" + path),
+                    "Pending registration inputs changed")
+    return True
+
+
 def advance(head, rid, now):
     build = selected([row for row in inventory(gate.BUILD, {"workflow_dispatch"})
                       if row.get("display_title") == "ClientFlow build " + rid],
                      gate.BUILD, {"workflow_dispatch"})
     if not build:
         return "WAIT_CANONICAL_BUILD"
+    if awaiting_registration(build, rid, head):
+        return "WAIT_REVIEWED_REGISTRATION_NO_DISPATCH"
     source = build["head_sha"]
     gate.require_candidate_continuity(ROOT, source, head)
     matrix_events = {"workflow_run", "workflow_dispatch"}

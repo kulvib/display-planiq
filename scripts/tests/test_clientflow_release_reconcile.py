@@ -213,3 +213,25 @@ def test_recovered_matrix_follows_approval_archive_and_single_successor(recovere
     add(reconcile.SUCCESSOR, 101, head, "ClientFlow successor review 99")
     assert reconcile.prepare(path) == "REVIEW_ALREADY_ATTEMPTED_NO_DISPATCH"
     assert not path.exists() and not commands
+
+
+def test_registered_branch_suppresses_dispatch_only_for_exact_inputs(recovered, monkeypatch):
+    _, _, path, commands, validations = recovered
+    gate = reconcile.gate
+    ref = {"ref": "refs/heads/clientflow/reviewed-successor-1274",
+           "object": {"type": "commit", "sha": reconcile.REGISTRATION_HEAD}}
+    original = gate.api
+    monkeypatch.setattr(gate, "api", lambda p: ref if p == "git/ref/heads/clientflow/reviewed-successor-1274"
+                        else original(p))
+    monkeypatch.setattr(gate.matrix, "git", lambda *args: reconcile.REGISTRATION_READER)
+    assert reconcile.prepare(path) == "WAIT_REVIEWED_REGISTRATION_NO_DISPATCH"
+    ref["object"]["sha"] = "c"*40
+    with pytest.raises(ValueError, match="Registration branch"):
+        reconcile.prepare(path)
+    ref["object"]["sha"] = reconcile.REGISTRATION_HEAD
+    monkeypatch.setattr(reconcile.central, "exact_main", lambda: "d"*40)
+    monkeypatch.setattr(gate.matrix, "git", lambda *args:
+                        "e"*40 if args[-1] == "d"*40 + ":client" else reconcile.REGISTRATION_READER)
+    with pytest.raises(ValueError, match="registration inputs"):
+        reconcile.prepare(path)
+    assert not path.exists() and not commands and not validations

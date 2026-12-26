@@ -13,6 +13,7 @@ from copy import deepcopy
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -45,8 +46,16 @@ def scope(source_id):
     predecessor = validate_registry(entry["predecessor"])
     registry = validate_registry(entry["review"]["registry_draft"])
     active = registry["active"]
+    from service1.clientflow_managed_release_registry import require_closed_managed_binding
+
+    review = entry["review"]
+    prior, proposed = review["current_control"], review["proposed_control"]
+    # A closed promotion consumes its own control revision between registrations.
+    require_closed_managed_binding(predecessor, review["catalog_unchanged"], prior)
+    require_closed_managed_binding(registry, review["catalog_unchanged"], proposed)
     require(active["enabled"] is False
-            and active["revision"] == predecessor["active"]["revision"] + 1,
+            and active["revision"] == prior["revision"] + 1
+            and proposed == dict(prior, revision=active["revision"]),
             "Closed successor scope differs")
     before = set(predecessor["retained_release_ids"])
     after = set(registry["retained_release_ids"])
@@ -94,7 +103,25 @@ def recovery_component_expectations(plan, *, root=ROOT, read_git=None):
     matches = [pin for pin in pins if pin["target_release_id"] == plan["source_id"]]
     require(len(matches) <= 1, "Ambiguous recovery pin")
     if not matches:
-        return {}  # isolated local archive audit before admission registration
+        # Before exercise admission verify the actual pair against both
+        # original commits. This read-only audit creates no machine pin.
+        if plan["source_id"] != "clientflow-1.4.24-seq-1274":
+            return {}
+        from service1.clientflow_closed_selection import SUCCESSOR_REGISTRY
+        require(plan["registry_sha256"] == SUCCESSOR_REGISTRY
+                and plan["previous_id"] == "clientflow-1.4.23-seq-1273",
+                "Unexpected recovery review")
+        expected = {}
+        for rid in (plan["source_id"], plan["previous_id"]):
+            commit = plan["references"][rid]["snapshot"]["source_commit"]
+            expected[rid] = {}
+            for path in RECOVERY_COMPONENTS.values():
+                raw = read_git(commit, "client/" + path)
+                require(0 < len(raw) <= 128 * 1024, "Invalid recovery component")
+                expected[rid][path] = hashlib.sha256(raw).hexdigest()
+        require(expected[plan["source_id"]] == expected[plan["previous_id"]],
+                "Recovery components changed before review")
+        return expected
     pin = matches[0]
     source, previous = plan["source_id"], plan["previous_id"]
     refs = plan["references"]
@@ -124,7 +151,7 @@ def verify_recovery_components(release, expected):
                 "Approved recovery component bytes differ")
 
 
-def download_inputs(directory, source_id):
+def download_inputs(directory, source_id, *, reuse=None):
     """Independently download the exact registered archives, without authority."""
     from service1.clientflow_fleet_review_chain import reviewed_chain
     from scripts.verify_clientflow_managed_archive import (
@@ -149,7 +176,17 @@ def download_inputs(directory, source_id):
                     ("github_release_id", "asset_id", "tag", "approval_run_id")),
                 "Registered archive metadata differs")
         path = directory / (rid + ".tar")
-        download(metadata["asset_id"], path, ref["snapshot"]["bundle_size"])
+        cached = reuse / path.name if reuse is not None else None
+        if cached is not None and (cached.exists() or cached.is_symlink()):
+            require(reuse.is_dir() and not reuse.is_symlink()
+                    and cached.is_file() and not cached.is_symlink()
+                    and cached.stat().st_size == ref["snapshot"]["bundle_size"],
+                    "Unsafe same-run archive")
+            # Reuse only bytes. Recheck metadata, full digest, verified TAR,
+            # manifest, source tree and immutable reference for every input.
+            shutil.copyfile(cached, path)
+        else:
+            download(metadata["asset_id"], path, ref["snapshot"]["bundle_size"])
         observed = {**metadata, **verify_download(path, row),
                     "snapshot": row["snapshot"], "downloaded_bytes_verified": True}
         require(observed == ref and registered_metadata(row) == metadata,
@@ -430,6 +467,7 @@ def main():
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--download", action="store_true")
+    parser.add_argument("--reuse", type=Path, help="Same-run inputs to independently reverify")
     args = parser.parse_args()
     sys.path[:0] = [str(ROOT), str(ROOT / "backend"), str(ROOT / "client/release/lib")]
     from service1.clientflow_managed_release_registry import load_registry
@@ -438,9 +476,9 @@ def main():
     require(os.geteuid() != 0, "Unprivileged runner required")
     if args.download:
         require(args.output is None, "Download does not produce qualification evidence")
-        download_inputs(args.directory, source_id)
+        download_inputs(args.directory, source_id, reuse=args.reuse)
     else:
-        require(args.output is not None, "Evidence output required")
+        require(args.output is not None and args.reuse is None, "Evidence output required")
         compare(args.directory, args.output, source_id)
 
 
